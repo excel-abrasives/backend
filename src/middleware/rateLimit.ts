@@ -52,6 +52,7 @@ export interface RateLimitConfig {
   accountFailedLimit: number;
   refreshPerMin: number;
   globalPerMin: number;
+  enquiriesPerHour: number;
 }
 
 export interface AppLimiters {
@@ -61,6 +62,7 @@ export interface AppLimiters {
   appAccount: RequestHandler;
   appRefresh: RequestHandler;
   global: RequestHandler;
+  publicEnquiries: RequestHandler;
 }
 
 export function defaultRateLimits(): RateLimitConfig {
@@ -70,6 +72,7 @@ export function defaultRateLimits(): RateLimitConfig {
     accountFailedLimit: 5,
     refreshPerMin: 60,
     globalPerMin: config.GLOBAL_RATE_LIMIT_PER_MIN,
+    enquiriesPerHour: 5,
   };
 }
 
@@ -77,6 +80,7 @@ const LOGIN_MSG = "Too many login attempts. Try again later.";
 const ACCOUNT_MSG = "Too many failed login attempts. Try again later.";
 const REFRESH_MSG = "Too many requests. Try again later.";
 const GLOBAL_MSG = "Too many requests. Try again later.";
+const ENQUIRY_MSG = "Too many enquiries. Try again later.";
 
 export function buildLimiters(cfg: RateLimitConfig): AppLimiters {
   return {
@@ -116,6 +120,12 @@ export function buildLimiters(cfg: RateLimitConfig): AppLimiters {
       windowMs: 60_000,
       limit: cfg.globalPerMin,
       message: GLOBAL_MSG,
+      keyGenerator: ipKey,
+    }),
+    publicEnquiries: createLimiter({
+      windowMs: 60 * 60_000,
+      limit: cfg.enquiriesPerHour,
+      message: ENQUIRY_MSG,
       keyGenerator: ipKey,
     }),
   };

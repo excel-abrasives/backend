@@ -26,6 +26,7 @@ describe("config secrets", () => {
       NODE_ENV: "production",
       APP_ORIGIN: "https://portal.example.com",
       CRON_SECRET: "c".repeat(40),
+      TURNSTILE_SECRET_KEY: "turnstile-prod-key",
     };
     expect(() =>
       parseConfig(
@@ -60,9 +61,31 @@ describe("config secrets", () => {
         baseEnv({
           NODE_ENV: "production",
           APP_ORIGIN: "https://portal.example.com",
+          TURNSTILE_SECRET_KEY: "turnstile-prod-key",
         }),
       ),
     ).toThrow(/CRON_SECRET is required in production/);
+  });
+
+  it("TURNSTILE_SECRET_KEY: optional in dev, required non-placeholder in production", () => {
+    expect(parseConfig(baseEnv()).TURNSTILE_SECRET_KEY).toBeUndefined();
+    expect(parseConfig(baseEnv({ TURNSTILE_SECRET_KEY: "   " })).TURNSTILE_SECRET_KEY).toBeUndefined();
+    expect(parseConfig(baseEnv({ TURNSTILE_SECRET_KEY: "dev-key" })).TURNSTILE_SECRET_KEY).toBe("dev-key");
+    const baseProd = {
+      NODE_ENV: "production",
+      APP_ORIGIN: "https://portal.example.com",
+      CRON_SECRET: "c".repeat(40),
+    };
+    expect(() =>
+      parseConfig(baseEnv({ ...baseProd, TURNSTILE_SECRET_KEY: "" })),
+    ).toThrow(/TURNSTILE_SECRET_KEY is required in production/);
+    expect(() =>
+      parseConfig(baseEnv({ ...baseProd, TURNSTILE_SECRET_KEY: "replace-with-turnstile-secret" })),
+    ).toThrow(/TURNSTILE_SECRET_KEY is still a placeholder/);
+    expect(
+      parseConfig(baseEnv({ ...baseProd, TURNSTILE_SECRET_KEY: "turnstile-prod-key" }))
+        .TURNSTILE_SECRET_KEY,
+    ).toBe("turnstile-prod-key");
   });
 });
 
@@ -112,6 +135,7 @@ describe("config rate limits", () => {
         NODE_ENV: "production",
         APP_ORIGIN: "https://portal.example.com",
         CRON_SECRET: "c".repeat(40),
+        TURNSTILE_SECRET_KEY: "turnstile-prod-key",
         RATE_LIMIT_DISABLED: "1",
       }),
     );

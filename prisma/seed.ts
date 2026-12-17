@@ -46,6 +46,8 @@ async function seedSettings(): Promise<{ inserted: number; skipped: number }> {
     company: {
       name: company.name,
       legalName: company.legalName,
+      tagline: company.tagline,
+      description: company.description,
       address: company.address.full,
       phone: company.phone.display,
       email: company.email.display,
@@ -54,7 +56,7 @@ async function seedSettings(): Promise<{ inserted: number; skipped: number }> {
     },
     contact: {
       phone: company.phone.display,
-      whatsapp: company.whatsapp.display,
+      whatsapp: company.whatsapp.href,
       email: company.email.display,
       hours: company.hours,
       addressLine1: company.address.line1,

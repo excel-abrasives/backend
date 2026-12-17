@@ -8,12 +8,15 @@ import { csrf } from "./middleware/csrf.js";
 import { errorHandler } from "./middleware/error.js";
 import { resolveLimiters, type RateLimitMode } from "./middleware/rateLimit.js";
 import { createApiRouter } from "./routes/index.js";
+import type { TurnstileVerifyFn } from "./services/turnstile.js";
 
 export interface CreateAppOptions {
   /** Destination stream for request logs (e.g. a capture stream in tests). */
   logStream?: { write(chunk: string): void };
   /** Rate-limit configuration: "default", "off", or per-limiter count overrides. */
   rateLimits?: RateLimitMode;
+  /** Test hook: overrides Cloudflare Turnstile verification for public enquiries. */
+  turnstileVerify?: TurnstileVerifyFn;
 }
 
 export const REDACT_PATHS = [
@@ -53,7 +56,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
 
   // CSRF applies to cookie-session portal mutations; public/cron/Bearer paths are exempt inside.
   app.use("/api/v1", csrf);
-  app.use("/api/v1", createApiRouter(limiters));
+  app.use("/api/v1", createApiRouter(limiters, { turnstileVerify: options.turnstileVerify }));
 
   // JSON 404 for every unknown path.
   app.use((_req, res) => {

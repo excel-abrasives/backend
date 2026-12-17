@@ -150,6 +150,16 @@ export function parseConfig(raw: RawEnv): ParsedConfig {
     throw new Error("Invalid environment configuration: CRON_SECRET is still a placeholder value");
   }
 
+  const turnstileKey = env.TURNSTILE_SECRET_KEY?.trim()
+    ? env.TURNSTILE_SECRET_KEY.trim()
+    : undefined;
+  if (isProduction && turnstileKey === undefined) {
+    throw new Error("Invalid environment configuration: TURNSTILE_SECRET_KEY is required in production");
+  }
+  if (isProduction && turnstileKey !== undefined && PLACEHOLDER_PATTERN.test(turnstileKey)) {
+    throw new Error("Invalid environment configuration: TURNSTILE_SECRET_KEY is still a placeholder value");
+  }
+
   let APP_ORIGIN: string;
   try {
     APP_ORIGIN = parseAppOrigin(env.APP_ORIGIN, env.NODE_ENV);
@@ -174,6 +184,7 @@ export function parseConfig(raw: RawEnv): ParsedConfig {
 
   return {
     ...env,
+    TURNSTILE_SECRET_KEY: turnstileKey,
     APP_ORIGIN,
     TRUST_PROXY: parseTrustProxy(env.TRUST_PROXY),
     RATE_LIMIT_DISABLED,
