@@ -16,7 +16,7 @@ CREATE TABLE `users` (
     UNIQUE INDEX `users_email_key`(`email`),
     UNIQUE INDEX `users_phone_key`(`phone`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `sessions` (
@@ -33,7 +33,7 @@ CREATE TABLE `sessions` (
     INDEX `sessions_user_id_idx`(`user_id`),
     INDEX `sessions_expires_at_idx`(`expires_at`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `refresh_tokens` (
@@ -49,7 +49,7 @@ CREATE TABLE `refresh_tokens` (
     UNIQUE INDEX `refresh_tokens_token_hash_key`(`token_hash`),
     INDEX `refresh_tokens_user_id_device_id_idx`(`user_id`, `device_id`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `devices` (
@@ -64,7 +64,7 @@ CREATE TABLE `devices` (
 
     UNIQUE INDEX `devices_user_id_fcm_token_key`(`user_id`, `fcm_token`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `idempotency_keys` (
@@ -76,9 +76,8 @@ CREATE TABLE `idempotency_keys` (
     `status_code` SMALLINT NOT NULL,
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
 
-    UNIQUE INDEX `idempotency_keys_user_id_key_key`(`user_id`, `key`),
-    PRIMARY KEY (`key`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    PRIMARY KEY (`user_id`, `key`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `categories` (
@@ -93,7 +92,7 @@ CREATE TABLE `categories` (
 
     UNIQUE INDEX `categories_slug_key`(`slug`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `products` (
@@ -122,7 +121,7 @@ CREATE TABLE `products` (
     INDEX `products_category_id_sort_index_idx`(`category_id`, `sort_index`),
     INDEX `products_on_site_idx`(`on_site`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `product_variants` (
@@ -141,7 +140,7 @@ CREATE TABLE `product_variants` (
 
     UNIQUE INDEX `product_variants_product_id_variant_key_key`(`product_id`, `variant_key`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `variant_spec_groups` (
@@ -151,7 +150,7 @@ CREATE TABLE `variant_spec_groups` (
     `sort_index` INTEGER NOT NULL,
 
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `variant_spec_rows` (
@@ -162,7 +161,7 @@ CREATE TABLE `variant_spec_rows` (
     `sort_index` INTEGER NOT NULL,
 
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `variant_spec_tables` (
@@ -175,7 +174,7 @@ CREATE TABLE `variant_spec_tables` (
     `sort_index` INTEGER NOT NULL,
 
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `product_images` (
@@ -186,7 +185,7 @@ CREATE TABLE `product_images` (
     `sort_index` INTEGER NOT NULL,
 
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `industries` (
@@ -201,7 +200,7 @@ CREATE TABLE `industries` (
 
     UNIQUE INDEX `industries_slug_key`(`slug`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `industry_products` (
@@ -210,7 +209,7 @@ CREATE TABLE `industry_products` (
     `sort_index` INTEGER NOT NULL,
 
     PRIMARY KEY (`industry_id`, `product_id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `pages` (
@@ -226,7 +225,7 @@ CREATE TABLE `pages` (
 
     UNIQUE INDEX `pages_slug_key`(`slug`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `redirects` (
@@ -239,7 +238,7 @@ CREATE TABLE `redirects` (
 
     UNIQUE INDEX `redirects_from_path_key`(`from_path`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `enquiries` (
@@ -258,7 +257,7 @@ CREATE TABLE `enquiries` (
 
     INDEX `enquiries_status_created_at_idx`(`status`, `created_at`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `settings` (
@@ -267,7 +266,7 @@ CREATE TABLE `settings` (
     `updated_at` DATETIME(3) NOT NULL,
 
     PRIMARY KEY (`key`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `customers` (
@@ -294,7 +293,7 @@ CREATE TABLE `customers` (
     INDEX `customers_name_idx`(`name`),
     INDEX `customers_mobile_idx`(`mobile`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `proformas` (
@@ -326,7 +325,7 @@ CREATE TABLE `proformas` (
     INDEX `proformas_status_issued_at_idx`(`status`, `issued_at`),
     INDEX `proformas_created_by_idx`(`created_by`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `proforma_items` (
@@ -344,7 +343,7 @@ CREATE TABLE `proforma_items` (
     `sort_index` INTEGER NOT NULL,
 
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `proforma_revisions` (
@@ -357,7 +356,7 @@ CREATE TABLE `proforma_revisions` (
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
 
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `payments` (
@@ -379,7 +378,7 @@ CREATE TABLE `payments` (
 
     UNIQUE INDEX `payments_idempotency_key_key`(`idempotency_key`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `dispatch_entries` (
@@ -394,7 +393,7 @@ CREATE TABLE `dispatch_entries` (
 
     UNIQUE INDEX `dispatch_entries_proforma_id_key`(`proforma_id`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `shares` (
@@ -408,7 +407,7 @@ CREATE TABLE `shares` (
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
 
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `ledger_adjustments` (
@@ -421,7 +420,7 @@ CREATE TABLE `ledger_adjustments` (
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
 
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `visits` (
@@ -441,7 +440,7 @@ CREATE TABLE `visits` (
     UNIQUE INDEX `visits_idempotency_key_key`(`idempotency_key`),
     INDEX `visits_exec_id_checked_in_at_idx`(`exec_id`, `checked_in_at`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `visit_photos` (
@@ -463,7 +462,7 @@ CREATE TABLE `visit_photos` (
 
     UNIQUE INDEX `visit_photos_storage_key_key`(`storage_key`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `notifications` (
@@ -473,13 +472,13 @@ CREATE TABLE `notifications` (
     `title` VARCHAR(160) NOT NULL,
     `body` TEXT NOT NULL,
     `entity_type` VARCHAR(40) NULL,
-    `entity_id` CHAR(26) NULL,
+    `entity_id` VARCHAR(26) NULL,
     `read_at` DATETIME(3) NULL,
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
 
     INDEX `notifications_user_id_read_at_idx`(`user_id`, `read_at`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `audit_log` (
@@ -489,7 +488,7 @@ CREATE TABLE `audit_log` (
     `actor_role` VARCHAR(20) NULL,
     `action` VARCHAR(80) NOT NULL,
     `entity_type` VARCHAR(40) NOT NULL,
-    `entity_id` CHAR(26) NULL,
+    `entity_id` VARCHAR(26) NULL,
     `meta` JSON NULL,
     `ip` VARCHAR(45) NULL,
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -498,7 +497,7 @@ CREATE TABLE `audit_log` (
     INDEX `audit_log_actor_id_created_at_idx`(`actor_id`, `created_at`),
     INDEX `audit_log_created_at_idx`(`created_at`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- CreateTable
 CREATE TABLE `pi_counters` (
@@ -506,7 +505,7 @@ CREATE TABLE `pi_counters` (
     `last_no` INTEGER NOT NULL,
 
     PRIMARY KEY (`fiscal_year`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 -- AddForeignKey
 ALTER TABLE `sessions` ADD CONSTRAINT `sessions_user_id_fkey` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;

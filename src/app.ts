@@ -2,28 +2,61 @@ import express, { type Express } from "express";
 import helmet from "helmet";
 import { pinoHttp } from "pino-http";
 import cookieParser from "cookie-parser";
+import type { LogLevel } from "./config.js";
 import { config } from "./config.js";
 import { csrf } from "./middleware/csrf.js";
 import { errorHandler } from "./middleware/error.js";
-import { apiRouter } from "./routes/index.js";
+import { resolveLimiters, type RateLimitMode } from "./middleware/rateLimit.js";
+import { createApiRouter } from "./routes/index.js";
 
-export function createApp(): Express {
+export interface CreateAppOptions {
+  /** Destination stream for request logs (e.g. a capture stream in tests). */
+  logStream?: { write(chunk: string): void };
+  /** Rate-limit configuration: "default", "off", or per-limiter count overrides. */
+  rateLimits?: RateLimitMode;
+}
+
+export const REDACT_PATHS = [
+  'req.headers.cookie',
+  'req.headers.authorization',
+  'req.headers["proxy-authorization"]',
+  'req.headers["x-cron-secret"]',
+  'res.headers["set-cookie"]',
+];
+
+export function createApp(options: CreateAppOptions = {}): Express {
   const app = express();
-  app.set("trust proxy", 1);
+  app.set("trust proxy", config.TRUST_PROXY);
 
   app.use(helmet());
-  if (!config.isTest) {
-    app.use(pinoHttp({ level: config.LOG_LEVEL }));
+
+  // Request logging is skipped in the test suite unless a capture stream is passed.
+  // Bodies are never logged; secrets in headers/cookies are redacted.
+  if (!config.isTest || options.logStream) {
+    const httpLoggerOptions = {
+      level: config.LOG_LEVEL satisfies LogLevel,
+      redact: { paths: REDACT_PATHS, censor: "[redacted]" },
+    };
+    app.use(
+      options.logStream
+        ? pinoHttp(httpLoggerOptions, options.logStream)
+        : pinoHttp(httpLoggerOptions),
+    );
   }
+
   app.use(express.json({ limit: "1mb" }));
   app.use(cookieParser());
 
+  const rateLimitMode = options.rateLimits ?? (config.RATE_LIMIT_DISABLED ? "off" : "default");
+  const limiters = resolveLimiters(rateLimitMode);
+  if (limiters) app.use("/api/v1", limiters.global);
+
   // CSRF applies to cookie-session portal mutations; public/cron/Bearer paths are exempt inside.
   app.use("/api/v1", csrf);
-  app.use("/api/v1", apiRouter);
+  app.use("/api/v1", createApiRouter(limiters));
 
-  // JSON 404 for unknown API paths.
-  app.use("/api", (_req, res) => {
+  // JSON 404 for every unknown path.
+  app.use((_req, res) => {
     res.status(404).json({ error: { code: "NOT_FOUND", message: "Not found" } });
   });
 

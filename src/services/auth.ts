@@ -247,28 +247,39 @@ export async function loginApp(input: {
   };
 }
 
+async function revokeChain(
+  userId: string,
+  deviceId: string,
+  now = new Date(),
+  excludeId?: string,
+): Promise<void> {
+  await prisma.refreshToken.updateMany({
+    where: {
+      userId,
+      deviceId,
+      revokedAt: null,
+      ...(excludeId ? { id: { not: excludeId } } : {}),
+    },
+    data: { revokedAt: now },
+  });
+}
+
 export async function refreshAppTokens(refreshToken: string): Promise<{
   accessToken: string;
   refreshToken: string;
   expiresIn: number;
 }> {
+  const now = new Date();
   const row = await prisma.refreshToken.findUnique({ where: { tokenHash: hashToken(refreshToken) } });
   if (!row) throw unauthenticated("Invalid refresh token");
 
-  const now = new Date();
+  // Already revoked or expired: revoke the whole chain for this user + device.
   if (row.revokedAt) {
-    // Reuse of a revoked token: revoke the whole chain for this user + device.
-    await prisma.refreshToken.updateMany({
-      where: { userId: row.userId, deviceId: row.deviceId, revokedAt: null },
-      data: { revokedAt: now },
-    });
+    await revokeChain(row.userId, row.deviceId, now);
     throw unauthenticated("Refresh token revoked");
   }
   if (row.expiresAt <= now) {
-    await prisma.refreshToken.updateMany({
-      where: { userId: row.userId, deviceId: row.deviceId, revokedAt: null },
-      data: { revokedAt: now },
-    });
+    await revokeChain(row.userId, row.deviceId, now);
     throw unauthenticated("Refresh token expired");
   }
 
@@ -279,8 +290,20 @@ export async function refreshAppTokens(refreshToken: string): Promise<{
   const newRowId = newId();
   const nextExpiresAt = new Date(now.getTime() + REFRESH_TTL_MS);
 
-  await prisma.$transaction([
-    prisma.refreshToken.create({
+  let rotated = false;
+  await prisma.$transaction(async (tx) => {
+    // Atomic claim: only ONE concurrent request can flip revoked_at from NULL.
+    // The conditional update takes a row lock in InnoDB, so the loser sees count === 0
+    // (or blocks until the winner commits, then sees revoked_at set and count === 0).
+    const claim = await tx.refreshToken.updateMany({
+      where: { id: row.id, revokedAt: null, expiresAt: { gt: now } },
+      data: { revokedAt: now, replacedById: newRowId },
+    });
+    if (claim.count !== 1) {
+      rotated = false;
+      return;
+    }
+    await tx.refreshToken.create({
       data: {
         id: newRowId,
         userId: row.userId,
@@ -288,12 +311,21 @@ export async function refreshAppTokens(refreshToken: string): Promise<{
         tokenHash: hashToken(newToken),
         expiresAt: nextExpiresAt,
       },
-    }),
-    prisma.refreshToken.update({
+    });
+    rotated = true;
+  });
+
+  if (!rotated) {
+    // Lost the race (or the row expired between the read and the claim): revoke the chain.
+    // If the row was claimed by a concurrent request that issued a successor, keep that
+    // successor alive — the original token is already spent, so the chain is not reused.
+    const fresh = await prisma.refreshToken.findUnique({
       where: { id: row.id },
-      data: { revokedAt: now, replacedById: newRowId },
-    }),
-  ]);
+      select: { replacedById: true },
+    });
+    await revokeChain(row.userId, row.deviceId, new Date(), fresh?.replacedById ?? undefined);
+    throw unauthenticated("Refresh token revoked");
+  }
 
   return {
     accessToken: signAccessToken(user),
@@ -302,11 +334,19 @@ export async function refreshAppTokens(refreshToken: string): Promise<{
   };
 }
 
-export async function revokeRefreshToken(refreshToken: string, userId: string): Promise<void> {
-  await prisma.refreshToken.updateMany({
-    where: { tokenHash: hashToken(refreshToken), userId, revokedAt: null },
-    data: { revokedAt: new Date() },
+/**
+ * Revoke a presented refresh token by possession alone (logout path).
+ * Revokes the whole chain for that user + device when the token is found.
+ * Does not require a valid access token.
+ */
+export async function revokeRefreshToken(refreshToken: string): Promise<void> {
+  const now = new Date();
+  const row = await prisma.refreshToken.findUnique({
+    where: { tokenHash: hashToken(refreshToken) },
+    select: { userId: true, deviceId: true },
   });
+  if (!row) return;
+  await revokeChain(row.userId, row.deviceId, now);
 }
 
 export async function changePassword(input: {

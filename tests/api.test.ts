@@ -6,6 +6,7 @@ import { prisma } from "../src/db.js";
 import { hashPassword } from "../src/services/auth.js";
 import { newId } from "../src/lib/ulid.js";
 import { ALL_PERMISSIONS } from "../src/lib/permissions.js";
+import { resetDb } from "./db.js";
 
 const ORIGIN = "http://localhost:5173";
 const ADMIN_EMAIL = "admin@test.local";
@@ -19,16 +20,6 @@ let app: Express;
 let adminId: string;
 let execId: string;
 
-async function resetDb(): Promise<void> {
-  await prisma.$executeRawUnsafe("SET FOREIGN_KEY_CHECKS = 0");
-  const tables = await prisma.$queryRaw<Array<{ TABLE_NAME: string }>>`
-    SELECT TABLE_NAME FROM information_schema.tables
-    WHERE table_schema = DATABASE() AND TABLE_TYPE = 'BASE TABLE'`;
-  for (const t of tables) {
-    await prisma.$executeRawUnsafe(`TRUNCATE TABLE \`${t.TABLE_NAME}\``);
-  }
-  await prisma.$executeRawUnsafe("SET FOREIGN_KEY_CHECKS = 1");
-}
 
 function extractCookie(res: request.Response, name: string): string | undefined {
   const raw = res.headers["set-cookie"];
@@ -107,6 +98,7 @@ describe("portal auth", () => {
     expect(res.headers["set-cookie"]?.[0]).toContain("SameSite=Lax");
     expect(res.headers["set-cookie"]?.[0]).toContain("Path=/");
     expect(res.headers["set-cookie"]?.[0]).not.toContain("Secure");
+    expect(res.headers["cache-control"]).toBe("no-store");
 
     expect(res.body.user.email).toBe(ADMIN_EMAIL);
     expect(res.body.user.role).toBe("ADMIN");
@@ -161,6 +153,7 @@ describe("portal auth", () => {
     expect(me.status).toBe(200);
     expect(me.body.user.id).toBe(adminId);
     expect(me.body.permissions).toEqual(ALL_PERMISSIONS);
+    expect(me.headers["cache-control"]).toBe("no-store");
 
     const logout = await request(app)
       .post("/api/v1/auth/logout")
@@ -168,7 +161,13 @@ describe("portal auth", () => {
       .set("X-Requested-With", "fetch")
       .set("Origin", ORIGIN);
     expect(logout.status).toBe(204);
-    expect(String(logout.headers["set-cookie"] ?? "")).toContain("ea_session=;");
+    const cleared = String(logout.headers["set-cookie"] ?? "");
+    expect(cleared).toContain("ea_session=;");
+    // Clear uses the SAME attributes as setSessionCookie (HttpOnly, SameSite=Lax, Path=/, Max-Age=0).
+    expect(cleared).toContain("HttpOnly");
+    expect(cleared).toContain("SameSite=Lax");
+    expect(cleared).toContain("Path=/");
+    expect(cleared).toMatch(/Max-Age=0|Expires=Thu, 01 Jan 1970/);
 
     const meAfter = await request(app).get("/api/v1/auth/me").set("Cookie", cookie);
     expect(meAfter.status).toBe(401);

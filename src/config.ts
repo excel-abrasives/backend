@@ -4,27 +4,79 @@ import { z } from "zod";
 
 // Local dev: load .env.local / .env into process.env without overriding existing vars.
 // Node >= 20.12 built-in parser — no dotenv dependency.
-for (const file of [".env.local", ".env"]) {
-  const p = path.resolve(process.cwd(), file);
-  if (fs.existsSync(p)) {
-    try {
-      process.loadEnvFile(p);
-    } catch {
-      // ignore malformed/missing file; schema validation below will fail fast on real gaps
+// Vitest loads the same env files in tests/setup.ts before any test module is imported.
+if (!process.env.VITEST) {
+  for (const file of [".env.local", ".env"]) {
+    const p = path.resolve(process.cwd(), file);
+    if (fs.existsSync(p)) {
+      try {
+        process.loadEnvFile(p);
+      } catch {
+        // ignore malformed/missing file; schema validation below will fail fast on real gaps
+      }
     }
   }
+}
+
+export const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"] as const;
+export type LogLevel = (typeof LOG_LEVELS)[number];
+
+export const PLACEHOLDER_PATTERN = /replace[-_]with/i;
+
+export type TrustProxySetting = boolean | number | string;
+
+/**
+ * TRUST_PROXY parsing:
+ *   "false" / "0" / "" → false
+ *   integer string     → number (hop count)
+ *   "true"             → true
+ *   anything else      → passed through as an Express subnet/address string
+ */
+export function parseTrustProxy(raw: string | undefined): TrustProxySetting {
+  if (raw === undefined) return 1;
+  const value = raw.trim();
+  if (value === "" || value.toLowerCase() === "false" || value === "0") return false;
+  if (value.toLowerCase() === "true") return true;
+  if (/^\d+$/.test(value)) return Number(value);
+  return value;
+}
+
+/**
+ * APP_ORIGIN must be a bare origin (scheme://host[:port]) with no path, query or hash.
+ * A single trailing slash is normalised away. Production must use https://.
+ */
+export function parseAppOrigin(raw: string, nodeEnv: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new Error("APP_ORIGIN must be a valid URL origin");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error("APP_ORIGIN must use http:// or https://");
+  }
+  if (url.username || url.password) {
+    throw new Error("APP_ORIGIN must not contain credentials");
+  }
+  if (url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("APP_ORIGIN must be an origin only (no path, query or hash)");
+  }
+  if (nodeEnv === "production" && url.protocol !== "https:") {
+    throw new Error("APP_ORIGIN must use https:// in production");
+  }
+  return url.origin;
 }
 
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(4000),
   DATABASE_URL: z.string().min(1),
-  SESSION_SECRET: z.string().min(16),
-  JWT_SECRET: z.string().min(16),
-  APP_ORIGIN: z.string().url(),
+  SESSION_SECRET: z.string().min(32, "SESSION_SECRET must be at least 32 characters"),
+  JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters"),
+  APP_ORIGIN: z.string().min(1),
   PUBLIC_SITE_URL: z.string().url().optional(),
   STORAGE_DIR: z.string().default("./storage"),
-  LOG_LEVEL: z.string().default("info"),
+  LOG_LEVEL: z.enum(LOG_LEVELS).default("info"),
   CRON_SECRET: z.string().optional(),
   RESEND_API_KEY: z.string().optional(),
   MAIL_FROM: z.string().optional(),
@@ -34,19 +86,103 @@ const envSchema = z.object({
   TURNSTILE_SECRET_KEY: z.string().optional(),
   UPI_VPA: z.string().optional(),
   UPI_PAYEE_NAME: z.string().optional(),
+  TRUST_PROXY: z.string().optional(),
+  RATE_LIMIT_DISABLED: z.string().optional(),
+  GLOBAL_RATE_LIMIT_PER_MIN: z.string().optional(),
 });
 
-const parsed = envSchema.safeParse(process.env);
-if (!parsed.success) {
-  const issues = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
-  throw new Error(`Invalid environment configuration: ${issues}`);
+export type RawEnv = Record<string, string | undefined>;
+
+export interface ParsedConfig {
+  NODE_ENV: "development" | "test" | "production";
+  PORT: number;
+  DATABASE_URL: string;
+  SESSION_SECRET: string;
+  JWT_SECRET: string;
+  APP_ORIGIN: string;
+  PUBLIC_SITE_URL?: string;
+  STORAGE_DIR: string;
+  LOG_LEVEL: LogLevel;
+  CRON_SECRET?: string;
+  RESEND_API_KEY?: string;
+  MAIL_FROM?: string;
+  FIREBASE_PROJECT_ID?: string;
+  FIREBASE_CLIENT_EMAIL?: string;
+  FIREBASE_PRIVATE_KEY?: string;
+  TURNSTILE_SECRET_KEY?: string;
+  UPI_VPA?: string;
+  UPI_PAYEE_NAME?: string;
+  TRUST_PROXY: TrustProxySetting;
+  RATE_LIMIT_DISABLED: boolean;
+  GLOBAL_RATE_LIMIT_PER_MIN: number;
+  cookieSecure: boolean;
+  isTest: boolean;
+  isProduction: boolean;
 }
 
-const env = parsed.data;
+/** Pure config parser: validate a raw env map and return the effective config. */
+export function parseConfig(raw: RawEnv): ParsedConfig {
+  const parsed = envSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
+    throw new Error(`Invalid environment configuration: ${issues}`);
+  }
+  const env = parsed.data;
+  const isProduction = env.NODE_ENV === "production";
 
-export const config = {
-  ...env,
-  // Cookie Secure is driven by APP_ORIGIN, never by the shell's NODE_ENV.
-  cookieSecure: env.APP_ORIGIN.startsWith("https://"),
-  isTest: env.NODE_ENV === "test",
-} as const;
+  if (isProduction) {
+    if (PLACEHOLDER_PATTERN.test(env.SESSION_SECRET)) {
+      throw new Error("Invalid environment configuration: SESSION_SECRET is still a placeholder value");
+    }
+    if (PLACEHOLDER_PATTERN.test(env.JWT_SECRET)) {
+      throw new Error("Invalid environment configuration: JWT_SECRET is still a placeholder value");
+    }
+  }
+
+  const cronSecret = env.CRON_SECRET?.trim() ? env.CRON_SECRET.trim() : undefined;
+  if (cronSecret !== undefined && cronSecret.length < 32) {
+    throw new Error("Invalid environment configuration: CRON_SECRET must be at least 32 characters when set");
+  }
+  if (isProduction && cronSecret === undefined) {
+    throw new Error("Invalid environment configuration: CRON_SECRET is required in production");
+  }
+  if (isProduction && cronSecret !== undefined && PLACEHOLDER_PATTERN.test(cronSecret)) {
+    throw new Error("Invalid environment configuration: CRON_SECRET is still a placeholder value");
+  }
+
+  let APP_ORIGIN: string;
+  try {
+    APP_ORIGIN = parseAppOrigin(env.APP_ORIGIN, env.NODE_ENV);
+  } catch (err) {
+    throw new Error(`Invalid environment configuration: ${(err as Error).message}`);
+  }
+
+  // Rate limiting can never be disabled in production, whatever the env says.
+  const RATE_LIMIT_DISABLED =
+    env.RATE_LIMIT_DISABLED === "1" || env.RATE_LIMIT_DISABLED === "true" ? !isProduction : false;
+
+  let GLOBAL_RATE_LIMIT_PER_MIN = 300;
+  if (env.GLOBAL_RATE_LIMIT_PER_MIN !== undefined && env.GLOBAL_RATE_LIMIT_PER_MIN.trim() !== "") {
+    const n = Number(env.GLOBAL_RATE_LIMIT_PER_MIN.trim());
+    if (!Number.isInteger(n) || n <= 0) {
+      throw new Error(
+        "Invalid environment configuration: GLOBAL_RATE_LIMIT_PER_MIN must be a positive integer",
+      );
+    }
+    GLOBAL_RATE_LIMIT_PER_MIN = n;
+  }
+
+  return {
+    ...env,
+    APP_ORIGIN,
+    TRUST_PROXY: parseTrustProxy(env.TRUST_PROXY),
+    RATE_LIMIT_DISABLED,
+    GLOBAL_RATE_LIMIT_PER_MIN,
+    // Cookie Secure is driven by APP_ORIGIN, never by the shell's NODE_ENV.
+    cookieSecure: APP_ORIGIN.startsWith("https://"),
+    isTest: env.NODE_ENV === "test",
+    isProduction,
+  };
+}
+
+export const config = parseConfig(process.env);

@@ -153,7 +153,7 @@ model Device {
 }
 
 model IdempotencyKey {
-  key        String   @id @db.VarChar(80)
+  key        String   @db.VarChar(80)
   userId     String   @map("user_id") @db.Char(26)
   endpoint   String   @db.VarChar(160)
   entityType String   @map("entity_type") @db.VarChar(40)
@@ -163,7 +163,7 @@ model IdempotencyKey {
 
   user User @relation(fields: [userId], references: [id])
 
-  @@unique([userId, key])
+  @@id([userId, key])
   @@map("idempotency_keys")
 }
 
@@ -601,7 +601,7 @@ model Notification {
   title      String    @db.VarChar(160)
   body       String    @db.Text
   entityType String?   @map("entity_type") @db.VarChar(40)
-  entityId   String?   @map("entity_id") @db.Char(26)
+  entityId   String?   @map("entity_id") @db.VarChar(26)
   readAt     DateTime? @map("read_at") @db.DateTime(3)
   createdAt  DateTime  @default(now()) @map("created_at") @db.DateTime(3)
 
@@ -619,7 +619,7 @@ model AuditLog {
   actorRole  String?  @map("actor_role") @db.VarChar(20)
   action     String   @db.VarChar(80)
   entityType String   @map("entity_type") @db.VarChar(40)
-  entityId   String?  @map("entity_id") @db.Char(26)
+  entityId   String?  @map("entity_id") @db.VarChar(26)
   meta       Json?    @db.Json
   ip         String?  @db.VarChar(45)
   createdAt  DateTime @default(now()) @map("created_at") @db.DateTime(3)

@@ -1,10 +1,10 @@
 import path from "node:path";
 import fs from "node:fs";
 import { PrismaClient } from "@prisma/client";
+import bcrypt from "bcryptjs";
+import { ulid } from "ulid";
 import { products, categories } from "../../public-site/lib/products.ts";
 import { company, industries } from "../../public-site/lib/site.ts";
-import { hashPassword } from "../src/services/auth.ts";
-import { newId } from "../src/lib/ulid.ts";
 
 // Load local env (same as src/config.ts) so SEED_* + DATABASE_URL resolve.
 for (const file of [".env.local", ".env"]) {
@@ -18,9 +18,30 @@ for (const file of [".env.local", ".env"]) {
   }
 }
 
+// Decoupled from src/: keep the tiny constants the seed needs local so the seed has
+// no dependency on src/config.ts, src/db.ts or src/services/auth.ts.
+const BCRYPT_COST = 12;
+const ALL_PERMISSIONS = [
+  "products.manage",
+  "enquiries.manage",
+  "settings.manage",
+  "users.manage",
+  "payments.approve",
+  "dispatch.mark",
+  "reports.export",
+  "proformas.view_all",
+  "visits.view_all",
+] as const;
+
+const FORCE = process.argv.includes("--force");
+
 const prisma = new PrismaClient();
 
-async function seedSettings() {
+function newId(): string {
+  return ulid();
+}
+
+async function seedSettings(): Promise<{ inserted: number; skipped: number }> {
   const settings: Record<string, unknown> = {
     company: {
       name: company.name,
@@ -52,17 +73,39 @@ async function seedSettings() {
     taxDefaults: { defaultGstPct: 18, stateCode: "06" },
   };
 
+  let inserted = 0;
+  let skipped = 0;
   for (const [key, value] of Object.entries(settings)) {
+    const existing = await prisma.setting.findUnique({ where: { key } });
+    if (existing && !FORCE) {
+      skipped++;
+      continue;
+    }
     await prisma.setting.upsert({
       where: { key },
       create: { key, value: value as object },
       update: { value: value as object },
     });
+    inserted++;
   }
-  return Object.keys(settings).length;
+  return { inserted, skipped };
 }
 
-async function seedCatalogue() {
+async function seedCatalogue(): Promise<{
+  categories: number;
+  products: number;
+  variants: number;
+  industries: number;
+  skipped: boolean;
+}> {
+  const existingProducts = await prisma.product.count();
+  if (existingProducts > 0 && !FORCE) {
+    console.log(
+      `[seed] products table not empty (${existingProducts} rows) — skipping catalogue import (use --force to overwrite)`,
+    );
+    return { categories: 0, products: 0, variants: 0, industries: 0, skipped: true };
+  }
+
   const categoryIdBySlug = new Map<string, string>();
   for (let i = 0; i < categories.length; i++) {
     const c = categories[i]!;
@@ -132,7 +175,7 @@ async function seedCatalogue() {
           where: { id: existingVariant.id },
           data: variantBase,
         });
-        // Replace nested specs for idempotency.
+        // Replace nested specs so re-runs keep the DB matching the source files.
         await prisma.variantSpecGroup.deleteMany({ where: { variantId: variantRow.id } });
         await prisma.variantSpecTable.deleteMany({ where: { variantId: variantRow.id } });
       } else {
@@ -203,53 +246,67 @@ async function seedCatalogue() {
     products: products.length,
     variants: variantCount,
     industries: industries.length,
+    skipped: false,
   };
 }
 
-async function seedAdmin() {
+async function seedAdmin(): Promise<{ email: string; action: "created" | "updated" | "unchanged" }> {
   const email = (process.env.SEED_ADMIN_EMAIL ?? "").trim().toLowerCase();
   const password = process.env.SEED_ADMIN_PASSWORD ?? "";
   if (!email || !password) {
     throw new Error("SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD must be set to seed the ADMIN user");
   }
   const existing = await prisma.user.findUnique({ where: { email } });
-  const passwordHash = await hashPassword(password);
+  if (existing && !FORCE) {
+    return { email, action: "unchanged" };
+  }
+  const passwordHash = await bcrypt.hash(password, BCRYPT_COST);
   if (existing) {
     await prisma.user.update({
       where: { id: existing.id },
-      data: { role: "ADMIN", passwordHash, permissions: [], isActive: true, mustChangePassword: true },
-    });
-  } else {
-    await prisma.user.create({
       data: {
-        id: newId(),
-        name: "Administrator",
-        email,
-        phone: null,
-        passwordHash,
         role: "ADMIN",
-        permissions: [],
+        passwordHash,
+        permissions: [...ALL_PERMISSIONS],
         isActive: true,
         mustChangePassword: true,
       },
     });
+    return { email, action: "updated" };
   }
-  return email;
+  await prisma.user.create({
+    data: {
+      id: newId(),
+      name: "Administrator",
+      email,
+      phone: null,
+      passwordHash,
+      role: "ADMIN",
+      permissions: [...ALL_PERMISSIONS],
+      isActive: true,
+      mustChangePassword: true,
+    },
+  });
+  return { email, action: "created" };
 }
 
 async function main() {
-  const settingsCount = await seedSettings();
+  const settings = await seedSettings();
   const catalogue = await seedCatalogue();
-  const adminEmail = await seedAdmin();
+  const admin = await seedAdmin();
   console.log(
     JSON.stringify({
+      mode: FORCE ? "force" : "create-missing-only",
       seeded: {
         categories: catalogue.categories,
         products: catalogue.products,
         variants: catalogue.variants,
         industries: catalogue.industries,
-        settingsKeys: settingsCount,
-        adminEmail,
+        catalogueSkipped: catalogue.skipped,
+        settingsInserted: settings.inserted,
+        settingsSkipped: settings.skipped,
+        adminEmail: admin.email,
+        adminAction: admin.action,
       },
     }),
   );

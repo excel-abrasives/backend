@@ -1,11 +1,19 @@
 import type { NextFunction, Request, Response } from "express";
 import { config } from "../config.js";
 import { forbidden } from "../lib/errors.js";
+import { verifyAccessToken } from "../services/auth.js";
 
 /**
  * CSRF defence for cookie-session portal mutations:
  * requires `X-Requested-With: fetch` and `Origin` matching APP_ORIGIN.
- * Safe methods, public routes, cron routes and Android Bearer routes are exempt.
+ *
+ * Exempt:
+ *  - safe methods (GET/HEAD/OPTIONS)
+ *  - public, cron and Android app routes
+ *  - Bearer-only requests: NO ea_session cookie AND the Bearer token verifies.
+ *
+ * If an ea_session cookie is present the CSRF headers are always required,
+ * regardless of any Authorization header (the browser would attach the cookie).
  */
 export function csrf(req: Request, _res: Response, next: NextFunction): void {
   const method = req.method.toUpperCase();
@@ -15,9 +23,14 @@ export function csrf(req: Request, _res: Response, next: NextFunction): void {
   if (path.startsWith("/public/") || path.startsWith("/cron/") || path.startsWith("/auth/app/")) {
     return next();
   }
-  // Android app uses Bearer tokens, not cookies, so CSRF does not apply.
-  if (typeof req.headers.authorization === "string" && req.headers.authorization.startsWith("Bearer ")) {
-    return next();
+
+  const hasSessionCookie = typeof req.cookies?.ea_session === "string" && req.cookies.ea_session !== "";
+  if (!hasSessionCookie) {
+    const header = req.headers.authorization;
+    if (typeof header === "string" && header.startsWith("Bearer ")) {
+      const claims = verifyAccessToken(header.slice(7).trim());
+      if (claims) return next();
+    }
   }
 
   const xrw = req.headers["x-requested-with"];

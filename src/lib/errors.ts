@@ -6,6 +6,7 @@ export type ErrorCode =
   | "CONFLICT"
   | "BUSINESS_RULE"
   | "RATE_LIMITED"
+  | "PAYLOAD_TOO_LARGE"
   | "INTERNAL";
 
 /** Error carrying the contract's code + HTTP status. */
@@ -34,3 +35,5 @@ export const businessRule = (message: string, details?: Record<string, unknown>)
   new AppError("BUSINESS_RULE", 422, message, details);
 export const rateLimited = (message = "Too many requests") =>
   new AppError("RATE_LIMITED", 429, message);
+export const payloadTooLarge = (message = "Payload too large") =>
+  new AppError("PAYLOAD_TOO_LARGE", 413, message);
