@@ -2,7 +2,7 @@
 
 Express 5 + TypeScript + Prisma + MySQL 8. The **single API and data owner** for the whole product: every table lives here, every rule (PI numbering, totals, payments/approvals, dispatch gate, ledger, visits, audit) is enforced here.
 
-**Status:** folder only — no code yet. Build from the docs, starting at [`../docs/apps/backend.md`](../docs/apps/backend.md) § Milestones.
+**Status:** M0 complete (scaffold, Prisma schema + initial migration for all tables, seed, `/api/v1/health`, portal cookie auth, Android JWT + refresh auth, change-password, CSRF, rate limit, audit helper, tests). M1+ endpoints are next — see [`../docs/apps/backend.md`](../docs/apps/backend.md) § Milestones.
 
 ## Scope in one line
 
@@ -15,14 +15,26 @@ Express 5 + TypeScript + Prisma + MySQL 8. The **single API and data owner** for
 3. [`../docs/architecture.md`](../docs/architecture.md) — how the apps fit together
 4. [`../docs/database.md`](../docs/database.md) · [`../docs/api-contract.md`](../docs/api-contract.md) · [`../docs/flows.md`](../docs/flows.md) · [`../docs/security.md`](../docs/security.md) · [`../docs/hosting.md`](../docs/hosting.md)
 
-## Run (once implemented)
+## Run locally
 
 ```bash
 npm ci --include=dev        # NODE_ENV=production is exported on this machine
-cp .env.example .env.local  # fill local values
-npm run dev                 # :4000
+npm run db:up               # MySQL 8 in Docker on host port 3307 (wait until healthy)
+cp .env.example .env.local  # fill local values (DATABASE_URL ... :3307/excel_abrasives,
+                            # TEST_DATABASE_URL ... :3307/excel_abrasives_test, secrets, SEED_ADMIN_*)
+npm run prisma:migrate      # apply migrations (prisma migrate dev)
+npm run prisma:seed         # idempotent: catalogue + settings + ADMIN from SEED_ADMIN_*
+npm run dev                 # tsx watch :4000
 curl -s http://localhost:4000/api/v1/health
 ```
+
+Tests run against `excel_abrasives_test` via `TEST_DATABASE_URL`:
+
+```bash
+npx tsc --noEmit && npm run lint && npm test && npm run build
+```
+
+Docker: `docker compose up -d` / `docker compose down`. Local-init SQL (`docker/mysql-init.sql`) creates the test DB and grants the `excel` dev user shadow-DB rights — local only. `.env.local` and `.env` are gitignored; never commit real secrets.
 
 ## Ownership
 
