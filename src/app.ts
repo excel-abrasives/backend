@@ -6,8 +6,10 @@ import type { LogLevel } from "./config.js";
 import { config } from "./config.js";
 import { csrf } from "./middleware/csrf.js";
 import { errorHandler } from "./middleware/error.js";
+import { notFound } from "./lib/errors.js";
 import { resolveLimiters, type RateLimitMode } from "./middleware/rateLimit.js";
 import { createApiRouter } from "./routes/index.js";
+import { getFile } from "./services/storage.js";
 import type { TurnstileVerifyFn } from "./services/turnstile.js";
 
 export interface CreateAppOptions {
@@ -57,6 +59,28 @@ export function createApp(options: CreateAppOptions = {}): Express {
   // CSRF applies to cookie-session portal mutations; public/cron/Bearer paths are exempt inside.
   app.use("/api/v1", csrf);
   app.use("/api/v1", createApiRouter(limiters, { turnstileVerify: options.turnstileVerify }));
+
+  // Public product images only (keys under products/, validated by regex).
+  const MEDIA_KEY_RE = /^products\/[a-z0-9-]+\.(jpg|jpeg|png|webp)$/;
+  app.get("/media/*splat", async (req, res, next) => {
+    try {
+      const splat = req.params.splat;
+      const key = Array.isArray(splat)
+        ? splat.join("/")
+        : typeof splat === "string"
+          ? splat
+          : "";
+      if (!MEDIA_KEY_RE.test(key)) throw notFound();
+      const file = await getFile(key);
+      if (!file) throw notFound();
+      res.setHeader("Content-Type", file.contentType);
+      res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.status(200).send(file.data);
+    } catch (err) {
+      next(err);
+    }
+  });
 
   // JSON 404 for every unknown path.
   app.use((_req, res) => {

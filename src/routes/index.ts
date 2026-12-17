@@ -1,7 +1,11 @@
 import { Router } from "express";
 import { healthRouter } from "./health.js";
+import { createAdminRouter } from "./admin.js";
 import { createAuthRouter } from "./auth.js";
+import { createCatalogueRouter } from "./catalogue.js";
 import { createPublicRouter, type PublicRouterOptions } from "./public.js";
+import { createSettingsRouter } from "./settings.js";
+import { createUsersRouter } from "./users.js";
 import type { AppLimiters } from "../middleware/rateLimit.js";
 
 export function createApiRouter(
@@ -12,5 +16,9 @@ export function createApiRouter(
   router.use("/health", healthRouter);
   router.use("/auth", createAuthRouter(limiters));
   router.use("/public", createPublicRouter(limiters, options));
+  router.use("/admin", createAdminRouter(limiters, options));
+  router.use("/products", createCatalogueRouter());
+  router.use("/settings", createSettingsRouter());
+  router.use("/users", createUsersRouter());
   return router;
 }

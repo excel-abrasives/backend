@@ -4,10 +4,16 @@ import type { Prisma } from "@prisma/client";
 import { config } from "../config.js";
 import { prisma } from "../db.js";
 import { notFound, validationError } from "../lib/errors.js";
+import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
 import { hashToken } from "../lib/tokens.js";
 import { newId } from "../lib/ulid.js";
 import type { AppLimiters } from "../middleware/rateLimit.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
+import {
+  productDetailInclude,
+  serializeProductCard,
+  serializeProductDetail,
+} from "../services/catalogue.js";
 import { sendEnquiryEmail, type EmailLogger } from "../services/email.js";
 import { verifyTurnstileToken, type TurnstileVerifyFn } from "../services/turnstile.js";
 
@@ -46,32 +52,18 @@ interface ProductCursor {
   i: string;
 }
 
-function encodeCursor(item: { sortIndex: number; id: string }): string {
-  return Buffer.from(JSON.stringify({ s: item.sortIndex, i: item.id }), "utf8").toString(
-    "base64url",
-  );
-}
-
-function decodeCursor(raw: string): ProductCursor {
-  try {
-    if (!/^[A-Za-z0-9_-]+$/.test(raw)) throw new Error("bad base64url");
-    const parsed: unknown = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      throw new Error("bad shape");
-    }
-    const record = parsed as Record<string, unknown>;
+function decodeProductCursor(raw: string): ProductCursor {
+  return decodeCursor(raw, (record) => {
     if (
-      typeof record.s !== "number" ||
-      !Number.isInteger(record.s) ||
-      typeof record.i !== "string" ||
-      record.i.length === 0
+      typeof record.s === "number" &&
+      Number.isInteger(record.s) &&
+      typeof record.i === "string" &&
+      record.i.length > 0
     ) {
-      throw new Error("bad fields");
+      return { s: record.s, i: record.i };
     }
-    return { s: record.s, i: record.i };
-  } catch {
-    throw validationError("Validation failed", { cursor: "Invalid cursor" });
-  }
+    return null;
+  });
 }
 
 const redirectsQuerySchema = z
@@ -214,24 +206,9 @@ export function createPublicRouter(
         throw validationError("Validation failed", { q: "q must be at most 100 characters" });
       }
 
-      let limit = 20;
-      if (parsed.limit !== undefined) {
-        if (!/^\d+$/.test(parsed.limit)) {
-          throw validationError("Validation failed", {
-            limit: "limit must be an integer between 1 and 100",
-          });
-        }
-        const n = Number(parsed.limit);
-        if (!Number.isInteger(n) || n < 1 || n > 100) {
-          throw validationError("Validation failed", {
-            limit: "limit must be an integer between 1 and 100",
-          });
-        }
-        limit = n;
-      }
-
+      const limit = parseLimit(parsed.limit);
       const cursor =
-        parsed.cursor !== undefined ? decodeCursor(parsed.cursor) : undefined;
+        parsed.cursor !== undefined ? decodeProductCursor(parsed.cursor) : undefined;
 
       const and: Prisma.ProductWhereInput[] = [];
       if (q !== undefined) {
@@ -277,23 +254,10 @@ export function createPublicRouter(
 
       const hasMore = rows.length > limit;
       const pageRows = hasMore ? rows.slice(0, limit) : rows;
-      const items = pageRows.map((row) => ({
-        id: row.id,
-        slug: row.slug,
-        name: row.name,
-        tagline: row.tagline,
-        summary: row.summary,
-        image: row.image,
-        imageTone: row.imageTone,
-        category: {
-          slug: row.category.slug,
-          name: row.category.name,
-          short: row.category.short,
-        },
-        sortIndex: row.sortIndex,
-      }));
+      const items = pageRows.map(serializeProductCard);
       const last = items[items.length - 1];
-      const nextCursor = hasMore && last ? encodeCursor(last) : null;
+      const nextCursor =
+        hasMore && last ? encodeCursor({ s: last.sortIndex, i: last.id }) : null;
 
       res.status(200).json({ items, nextCursor });
     } catch (err) {
@@ -308,95 +272,11 @@ export function createPublicRouter(
 
       const product = await prisma.product.findFirst({
         where: { slug, onSite: true },
-        include: {
-          category: { select: { id: true, slug: true, name: true, short: true, blurb: true } },
-          variants: {
-            orderBy: [{ sortIndex: "asc" }, { id: "asc" }],
-            include: {
-              specGroups: {
-                orderBy: [{ sortIndex: "asc" }, { id: "asc" }],
-                include: {
-                  rows: { orderBy: [{ sortIndex: "asc" }, { id: "asc" }] },
-                },
-              },
-              specTables: { orderBy: [{ sortIndex: "asc" }, { id: "asc" }] },
-            },
-          },
-          images: { orderBy: [{ sortIndex: "asc" }, { id: "asc" }] },
-          industryProducts: {
-            select: { industry: { select: { slug: true, name: true } } },
-          },
-        },
+        include: productDetailInclude,
       });
       if (!product) throw notFound();
 
-      const industries = product.industryProducts
-        .map((link) => ({ slug: link.industry.slug, name: link.industry.name }))
-        .sort((a, b) => {
-          if (a.name < b.name) return -1;
-          if (a.name > b.name) return 1;
-          return a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0;
-        });
-
-      res.status(200).json({
-        id: product.id,
-        slug: product.slug,
-        name: product.name,
-        tagline: product.tagline,
-        summary: product.summary,
-        intro: product.intro,
-        highlights: product.highlights,
-        facts: product.facts,
-        applications: product.applications,
-        image: product.image,
-        imageTone: product.imageTone,
-        altImage: product.altImage,
-        closeNote: product.closeNote,
-        seoTitle: product.seoTitle,
-        seoDescription: product.seoDescription,
-        sortIndex: product.sortIndex,
-        updatedAt: product.updatedAt.toISOString(),
-        category: {
-          id: product.category.id,
-          slug: product.category.slug,
-          name: product.category.name,
-          short: product.category.short,
-          blurb: product.category.blurb,
-        },
-        variants: product.variants.map((variant) => ({
-          id: variant.id,
-          variantKey: variant.variantKey,
-          name: variant.name,
-          group: variant.group,
-          description: variant.description,
-          features: variant.features,
-          image: variant.image,
-          note: variant.note,
-          sortIndex: variant.sortIndex,
-          specGroups: variant.specGroups.map((group) => ({
-            title: group.title,
-            sortIndex: group.sortIndex,
-            rows: group.rows.map((row) => ({
-              label: row.label,
-              value: row.value,
-              sortIndex: row.sortIndex,
-            })),
-          })),
-          specTables: variant.specTables.map((table) => ({
-            title: table.title,
-            columns: table.columns,
-            rows: table.rows,
-            note: table.note,
-            sortIndex: table.sortIndex,
-          })),
-        })),
-        images: product.images.map((image) => ({
-          url: image.url,
-          alt: image.alt,
-          sortIndex: image.sortIndex,
-        })),
-        industries,
-      });
+      res.status(200).json(serializeProductDetail(product));
     } catch (err) {
       next(err);
     }
