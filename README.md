@@ -28,13 +28,17 @@ npm run dev                 # tsx watch :4000
 curl -s http://localhost:4000/api/v1/health
 ```
 
-Tests run against `excel_abrasives_test` via `TEST_DATABASE_URL`:
+Tests run against `excel_abrasives_test` via `TEST_DATABASE_URL` (the guard refuses a non-local host or a DB name not ending in `_test`, and `resetDb` truncates every table — never point it at dev/prod):
 
 ```bash
 npx tsc --noEmit && npm run lint && npm test && npm run build
 ```
 
-Docker: `docker compose up -d` / `docker compose down`. Local-init SQL (`docker/mysql-init.sql`) creates the test DB and grants the `excel` dev user shadow-DB rights — local only. `.env.local` and `.env` are gitignored; never commit real secrets.
+Seed modes: `npm run prisma:seed` is create-missing-only (settings keys inserted if absent, catalogue imported only when `products` is empty, ADMIN created if missing). Re-run with `npm run prisma:seed -- --force` to overwrite settings, re-import the catalogue and reset the ADMIN password/flags.
+
+Production hardening in place: pino request-log redaction (cookie/authorization/proxy-authorization/x-cron-secret/set-cookie), contract-shaped rate limits (portal/app login per IP + per account, refresh, global `/api/v1` baseline; in-memory store), atomic refresh-token rotation with reuse-chain revocation, 72-byte password cap, `SESSION_SECRET` HMAC token hashing, CSRF tightening, Prisma/body-parser error mapping (incl. `413 PAYLOAD_TOO_LARGE`), `TRUST_PROXY` config, graceful shutdown + HTTP timeouts, and a test-DB safety guard. `.env.local` / `.env` are gitignored; never commit real secrets.
+
+Migrations: Prisma writes `utf8mb4_unicode_ci` into generated migrations — replace the `COLLATE` clause with `utf8mb4_0900_ai_ci` before applying (the initial migration is already corrected). `npm run dev` forces `NODE_ENV=development` (the shell exports `NODE_ENV=production`).
 
 ## Ownership
 
