@@ -238,7 +238,10 @@ describe("admin products", () => {
       "specTables",
       "variantKey",
     ]);
-    expect(res.body.variants[0].specGroups[0].rows[0]).toEqual({
+    expect(typeof res.body.variants[0].specGroups[0].id).toBe("string");
+    expect(typeof res.body.variants[0].specGroups[0].rows[0].id).toBe("string");
+    expect(typeof res.body.variants[0].specTables[0].id).toBe("string");
+    expect(res.body.variants[0].specGroups[0].rows[0]).toMatchObject({
       label: "Ø",
       value: "20 mm",
       sortIndex: 0,

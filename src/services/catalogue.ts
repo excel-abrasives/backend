@@ -113,11 +113,42 @@ export function serializeProductDetail(product: ProductWithDetail) {
   };
 }
 
+/**
+ * Admin-only variant shape: same contract fields plus the database ids the
+ * portal editor needs to address spec groups / rows / tables via the
+ * sub-resource endpoints. The public serializer above stays id-free per contract.
+ */
+export function serializeAdminVariant(variant: ProductWithDetail["variants"][number]) {
+  return {
+    ...serializeVariant(variant),
+    specGroups: variant.specGroups.map((group) => ({
+      id: group.id,
+      title: group.title,
+      sortIndex: group.sortIndex,
+      rows: group.rows.map((row) => ({
+        id: row.id,
+        label: row.label,
+        value: row.value,
+        sortIndex: row.sortIndex,
+      })),
+    })),
+    specTables: variant.specTables.map((table) => ({
+      id: table.id,
+      title: table.title,
+      columns: table.columns,
+      rows: table.rows,
+      note: table.note,
+      sortIndex: table.sortIndex,
+    })),
+  };
+}
+
 export function serializeAdminProductDetail(product: ProductWithDetail) {
   return {
     ...serializeProductDetail(product),
     onSite: product.onSite,
     createdAt: product.createdAt.toISOString(),
+    variants: product.variants.map(serializeAdminVariant),
   };
 }
 
