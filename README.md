@@ -2,7 +2,7 @@
 
 Express 5 + TypeScript + Prisma + MySQL 8. The **single API and data owner** for the whole product: every table lives here, every rule (PI numbering, totals, payments/approvals, dispatch gate, ledger, visits, audit) is enforced here.
 
-**Status:** M0 complete (scaffold, Prisma schema + initial migration for all tables, seed, `/api/v1/health`, portal cookie auth, Android JWT + refresh auth, change-password, CSRF, rate limit, audit helper, tests). M1+ endpoints are next — see [`../docs/apps/backend.md`](../docs/apps/backend.md) § Milestones.
+**Status:** M0 hardening complete + **M1a public-site API** (`/api/v1/public/site`, `/categories`, `/industries`, `/products`, `/products/:slug`, `/pages/:slug`, `/redirects`, `POST /enquiries` with honeypot, Turnstile, 5/hour/IP, Resend best-effort email). Next: admin catalogue CRUD, uploads, remaining M1 endpoints.
 
 ## Scope in one line
 
