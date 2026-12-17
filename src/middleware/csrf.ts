@@ -25,6 +25,12 @@ export function csrf(req: Request, _res: Response, next: NextFunction): void {
   }
 
   const hasSessionCookie = typeof req.cookies?.ea_session === "string" && req.cookies.ea_session !== "";
+
+  // Logout with no session cookie: the request carries only credentials it presents
+  // itself (body refreshToken) — there is no ambient cookie credential to forge, and
+  // Android logs out with an expired/absent access token (no Origin header).
+  if (path === "/auth/logout" && !hasSessionCookie) return next();
+
   if (!hasSessionCookie) {
     const header = req.headers.authorization;
     if (typeof header === "string" && header.startsWith("Bearer ")) {

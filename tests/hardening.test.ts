@@ -179,10 +179,10 @@ describe("logout body validation + refresh revocation without valid Bearer", () 
       expect(relogin.status).toBe(200);
       const token = relogin.body.refreshToken as string;
 
+      // Android sends no Origin / X-Requested-With headers — logout must work with an
+      // expired or garbage access token, so no CSRF headers are sent here.
       const res = await request(app)
         .post("/api/v1/auth/logout")
-        .set("X-Requested-With", "fetch")
-        .set("Origin", ORIGIN)
         .set("Authorization", `Bearer ${bearer}`)
         .send({ refreshToken: token });
       expect(res.status).toBe(204);
