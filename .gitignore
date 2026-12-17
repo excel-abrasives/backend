@@ -1,0 +1,27 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# build
+dist/
+build/
+coverage/
+
+# env
+.env
+.env.*
+!.env.example
+
+# runtime storage (uploads, generated PDFs)
+storage/
+
+# logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# os / editor
+.DS_Store
+.idea/
+.vscode/
+*.tsbuildinfo
