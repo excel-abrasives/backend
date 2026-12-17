@@ -3,10 +3,12 @@ import fs from "node:fs";
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { ulid } from "ulid";
-import { products, categories } from "../../public-site/lib/products.ts";
-import { company, industries } from "../../public-site/lib/site.ts";
+import { products, categories } from "./seed-data/products.ts";
+import { company, industries } from "./seed-data/site.ts";
 
 // Load local env (same as src/config.ts) so SEED_* + DATABASE_URL resolve.
+// Seed catalogue/site data is vendored in prisma/seed-data/ so this script has no
+// dependency on the sibling public-site folder.
 for (const file of [".env.local", ".env"]) {
   const p = path.resolve(process.cwd(), file);
   if (fs.existsSync(p)) {
