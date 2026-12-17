@@ -2,7 +2,7 @@
 
 Express 5 + TypeScript + Prisma + MySQL 8. The **single API and data owner** for the whole product: every table lives here, every rule (PI numbering, totals, payments/approvals, dispatch gate, ledger, visits, audit) is enforced here.
 
-**Status:** M0 hardening complete + **M1a public-site API** (`/api/v1/public/site`, `/categories`, `/industries`, `/products`, `/products/:slug`, `/pages/:slug`, `/redirects`, `POST /enquiries` with honeypot, Turnstile, 5/hour/IP, Resend best-effort email). Next: admin catalogue CRUD, uploads, remaining M1 endpoints.
+**Status:** M0 hardening + **M1 complete** — public-site API (`/api/v1/public/*`, enquiry intake) **and** admin API: catalogue CRUD (products + variants/spec sub-resources, categories, industries, pages, redirects), image uploads + `/media/<key>` serving via a swappable storage service (`src/services/storage.ts`, local-disk adapter), sales-side `GET /products`, admin enquiries list/detail/status, settings GET/PATCH, users manage (temp passwords, last-admin/self guards, session revocation), audit logging and permissions. Next: M2 sales endpoints (customers, proformas, payments), SPA static serving + `/pay`.
 
 ## Scope in one line
 
