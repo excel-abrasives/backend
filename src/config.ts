@@ -75,6 +75,7 @@ const envSchema = z.object({
   JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters"),
   APP_ORIGIN: z.string().min(1),
   PUBLIC_SITE_URL: z.string().url().optional(),
+  REVALIDATE_SECRET: z.string().optional(),
   STORAGE_DIR: z.string().default("./storage"),
   LOG_LEVEL: z.enum(LOG_LEVELS).default("info"),
   CRON_SECRET: z.string().optional(),
@@ -101,6 +102,7 @@ export interface ParsedConfig {
   JWT_SECRET: string;
   APP_ORIGIN: string;
   PUBLIC_SITE_URL?: string;
+  REVALIDATE_SECRET?: string;
   STORAGE_DIR: string;
   LOG_LEVEL: LogLevel;
   CRON_SECRET?: string;

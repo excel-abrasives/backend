@@ -6,6 +6,7 @@ import { authenticate, requirePermission } from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
 import { audit } from "../services/audit.js";
 import { getSettings, KNOWN_SETTING_KEYS, type KnownSettingKey } from "../services/settings.js";
+import { revalidateAfterMutation } from "../services/revalidate.js";
 
 const companySchema = z
   .object({
@@ -90,6 +91,7 @@ function providedKeys(body: z.infer<typeof patchSchema>): KnownSettingKey[] {
 export function createSettingsRouter(): Router {
   const router = Router();
   router.use(authenticate(), requirePermission("settings.manage"));
+  router.use(revalidateAfterMutation(() => ["site"]));
 
   router.get("/", async (_req, res, next) => {
     try {
