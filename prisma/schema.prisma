@@ -624,7 +624,7 @@ model AuditLog {
   ip         String?  @db.VarChar(45)
   createdAt  DateTime @default(now()) @map("created_at") @db.DateTime(3)
 
-  actor User? @relation(fields: [actorId], references: [id])
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([entityType, entityId])
   @@index([actorId, createdAt])

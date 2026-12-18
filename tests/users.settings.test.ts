@@ -48,7 +48,7 @@ function withCookie(req: request.Test, cookie: string): request.Test {
 async function createUserDirect(input: {
   email: string;
   password: string;
-  role: "ADMIN" | "MANAGER" | "SALES_EXEC";
+  role: "ADMIN" | "MANAGER" | "SALES_EXEC" | "EDITOR" | "DISPATCH";
   permissions?: string[];
   phone?: string | null;
 }): Promise<string> {
@@ -513,5 +513,133 @@ describe("users", () => {
       adminCookie,
     );
     expect(missing.status).toBe(404);
+  });
+
+  it("DELETE requires users.manage, 404 unknown, 409 active", async () => {
+    const forbidden = await withCookie(
+      request(app).delete(`/api/v1/users/${newId()}`),
+      execCookie,
+    );
+    expect(forbidden.status).toBe(403);
+
+    const unknown = await withCookie(
+      request(app).delete(`/api/v1/users/${newId()}`),
+      adminCookie,
+    );
+    expect(unknown.status).toBe(404);
+    expect(unknown.body.error.code).toBe("NOT_FOUND");
+
+    const activeId = await createUserDirect({
+      email: "delete-active@test.local",
+      password: "DeleteActivePass123!",
+      role: "EDITOR",
+    });
+    const active = await withCookie(request(app).delete(`/api/v1/users/${activeId}`), adminCookie);
+    expect(active.status).toBe(409);
+    expect(active.body.error).toEqual({
+      code: "CONFLICT",
+      message: "Deactivate the user before deleting",
+    });
+    expect(await prisma.user.findUnique({ where: { id: activeId } })).not.toBeNull();
+  });
+
+  it("DELETE refuses a deactivated user with business records and reports only non-zero counts", async () => {
+    const id = await createUserDirect({
+      email: "delete-records@test.local",
+      password: "DeleteRecordsPass123!",
+      role: "SALES_EXEC",
+    });
+    await prisma.user.update({ where: { id }, data: { isActive: false } });
+    await prisma.customer.create({
+      data: {
+        id: newId(),
+        name: "Blocking Customer",
+        mobile: "9999900001",
+        billingAddress: "Faridabad",
+        createdBy: id,
+      },
+    });
+
+    const res = await withCookie(request(app).delete(`/api/v1/users/${id}`), adminCookie);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({
+      code: "CONFLICT",
+      message: "User has business records and cannot be deleted",
+      details: { records: { customers: 1 } },
+    });
+    expect(await prisma.user.findUnique({ where: { id } })).not.toBeNull();
+  });
+
+  it("DELETE removes a deactivated user with no records, cascades children, keeps audit history with NULL actor", async () => {
+    const email = "delete-ok@test.local";
+    const password = "DeleteOkPass123!";
+    const id = await createUserDirect({
+      email,
+      password,
+      role: "DISPATCH",
+      phone: "+919990003333",
+    });
+    // Real login creates a session and an audit row with actorId = target.
+    await login(email, password);
+    await prisma.user.update({ where: { id }, data: { isActive: false } });
+    await prisma.device.create({
+      data: {
+        id: newId(),
+        userId: id,
+        platform: "ANDROID",
+        deviceId: "dev-delete-ok",
+        fcmToken: "fcm-delete-ok",
+        lastSeenAt: new Date(),
+      },
+    });
+    await prisma.idempotencyKey.create({
+      data: {
+        key: "idem-delete-ok",
+        userId: id,
+        endpoint: "POST /api/v1/visits",
+        entityType: "visit",
+        entityId: newId(),
+        statusCode: 201,
+      },
+    });
+    await prisma.notification.create({
+      data: {
+        id: newId(),
+        userId: id,
+        type: "system",
+        title: "Hello",
+        body: "World",
+      },
+    });
+    const loginAudit = await prisma.auditLog.findFirstOrThrow({
+      where: { actorId: id, action: "auth.login" },
+    });
+
+    const res = await withCookie(request(app).delete(`/api/v1/users/${id}`), adminCookie);
+    expect(res.status).toBe(204);
+    expect(res.text).toBe("");
+
+    expect(await prisma.user.findUnique({ where: { id } })).toBeNull();
+    expect(await prisma.session.count({ where: { userId: id } })).toBe(0);
+    expect(await prisma.refreshToken.count({ where: { userId: id } })).toBe(0);
+    expect(await prisma.device.count({ where: { userId: id } })).toBe(0);
+    expect(await prisma.idempotencyKey.count({ where: { userId: id } })).toBe(0);
+    expect(await prisma.notification.count({ where: { userId: id } })).toBe(0);
+
+    const preserved = await prisma.auditLog.findUniqueOrThrow({ where: { id: loginAudit.id } });
+    expect(preserved.actorId).toBeNull();
+    expect(preserved.actorName).toBe(loginAudit.actorName);
+    expect(preserved.actorRole).toBe("DISPATCH");
+
+    const deletedAudit = await prisma.auditLog.findFirstOrThrow({
+      where: { action: "user.deleted", entityId: id },
+    });
+    expect(deletedAudit.actorId).toBe(adminId);
+    expect(deletedAudit.entityType).toBe("user");
+    expect(deletedAudit.meta).toEqual({
+      email,
+      phone: "+919990003333",
+      role: "DISPATCH",
+    });
   });
 });

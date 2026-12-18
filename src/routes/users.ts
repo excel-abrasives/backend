@@ -3,7 +3,7 @@ import { Router, type Request } from "express";
 import { z } from "zod";
 import type { Prisma, User } from "@prisma/client";
 import { prisma } from "../db.js";
-import { conflict, notFound, validationError } from "../lib/errors.js";
+import { AppError, conflict, notFound, validationError } from "../lib/errors.js";
 import { param } from "../lib/http.js";
 import {
   effectivePermissions,
@@ -295,6 +295,84 @@ export function createUsersRouter(): Router {
       });
 
       res.status(200).json(serializeUser(user));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete("/:id", async (req, res, next) => {
+    try {
+      const id = param(req, "id");
+
+      await prisma.$transaction(async (tx) => {
+        const target = await tx.user.findUnique({ where: { id } });
+        if (!target) throw notFound();
+        if (target.isActive) throw conflict("Deactivate the user before deleting");
+
+        const [
+          customers,
+          proformas,
+          proformaRevisions,
+          payments,
+          dispatchEntries,
+          shares,
+          ledgerAdjustments,
+          visits,
+          visitPhotos,
+        ] = await Promise.all([
+          tx.customer.count({ where: { createdBy: id } }),
+          tx.proforma.count({ where: { createdBy: id } }),
+          tx.proformaRevision.count({ where: { createdBy: id } }),
+          tx.payment.count({ where: { OR: [{ createdBy: id }, { approvedBy: id }] } }),
+          tx.dispatchEntry.count({ where: { markedBy: id } }),
+          tx.share.count({ where: { sentBy: id } }),
+          tx.ledgerAdjustment.count({ where: { createdBy: id } }),
+          tx.visit.count({ where: { execId: id } }),
+          tx.visitPhoto.count({ where: { execId: id } }),
+        ]);
+
+        const records: Record<string, number> = {};
+        const counts: Array<[string, number]> = [
+          ["customers", customers],
+          ["proformas", proformas],
+          ["proformaRevisions", proformaRevisions],
+          ["payments", payments],
+          ["dispatchEntries", dispatchEntries],
+          ["shares", shares],
+          ["ledgerAdjustments", ledgerAdjustments],
+          ["visits", visits],
+          ["visitPhotos", visitPhotos],
+        ];
+        for (const [name, count] of counts) {
+          if (count > 0) records[name] = count;
+        }
+        if (Object.keys(records).length > 0) {
+          throw new AppError("CONFLICT", 409, "User has business records and cannot be deleted", {
+            records,
+          });
+        }
+
+        await tx.session.deleteMany({ where: { userId: id } });
+        await tx.refreshToken.deleteMany({ where: { userId: id } });
+        await tx.device.deleteMany({ where: { userId: id } });
+        await tx.idempotencyKey.deleteMany({ where: { userId: id } });
+        await tx.notification.deleteMany({ where: { userId: id } });
+
+        await audit(
+          {
+            ...auditBase(req),
+            action: "user.deleted",
+            entityType: "user",
+            entityId: id,
+            meta: { email: target.email, phone: target.phone, role: target.role },
+          },
+          tx,
+        );
+
+        await tx.user.delete({ where: { id } });
+      });
+
+      res.status(204).end();
     } catch (err) {
       next(err);
     }
