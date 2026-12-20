@@ -65,7 +65,18 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const app = express();
   app.set("trust proxy", config.TRUST_PROXY);
 
-  app.use(helmet());
+  // CSP: the portal loads seeded catalogue images (/images/...) from the public
+  // site origin and admins can store absolute https image URLs; Helmet's default
+  // `img-src 'self' data:` blocks both. Everything else stays on Helmet's defaults.
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          "img-src": ["'self'", "data:", "blob:", "https:"],
+        },
+      },
+    }),
+  );
 
   // Request logging is skipped in the test suite unless a capture stream is passed.
   // Bodies are never logged; secrets in headers/cookies are redacted.
