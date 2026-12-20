@@ -355,12 +355,17 @@ describe("GET /public/site", () => {
     expect(Object.keys(res.body).sort()).toEqual(["analytics", "company", "socials"]);
     expect(Object.keys(res.body.company).sort()).toEqual([
       "address",
+      "addressLine1",
+      "addressLine2",
       "description",
       "email",
+      "gstin",
       "hours",
       "legalName",
+      "mapQuery",
       "name",
       "phone",
+      "region",
       "tagline",
       "url",
       "whatsapp",
@@ -376,6 +381,11 @@ describe("GET /public/site", () => {
       email: "sales@excelabrasive.com",
       hours: "Monday to Saturday, 9:00 - 18:00 IST",
       url: "https://www.excelabrasive.com",
+      addressLine1: "Plot No. 794, Sector-69",
+      addressLine2: "IMT Faridabad 121004",
+      region: "Haryana, India",
+      mapQuery: "Plot No. 794, Sector 69, IMT Faridabad",
+      gstin: "06ABCDE1234F1Z5",
     });
     expect(res.body.socials).toEqual({
       instagram: "https://instagram.com/example",
@@ -403,6 +413,11 @@ describe("GET /public/site", () => {
         email: "",
         hours: "",
         url: "",
+        addressLine1: "",
+        addressLine2: "",
+        region: "",
+        mapQuery: "",
+        gstin: "",
       });
       expect(res.body.socials).toEqual({});
       expect(res.body.analytics).toEqual({});
