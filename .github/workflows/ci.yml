@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root_local_ci
+          MYSQL_DATABASE: excel_abrasives_test
+          MYSQL_USER: excel
+          MYSQL_PASSWORD: excel_local_ci
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h localhost -uroot -proot_local_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install dependencies (include devDependencies)
+        run: npm ci --include=dev
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Deploy migrations to test database
+        env:
+          DATABASE_URL: mysql://excel:excel_local_ci@127.0.0.1:3306/excel_abrasives_test
+        run: npx prisma migrate deploy
+
+      - name: Type check
+        run: npx tsc --noEmit
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Run tests (against test database)
+        env:
+          TEST_DATABASE_URL: mysql://excel:excel_local_ci@127.0.0.1:3306/excel_abrasives_test
+        run: npm test
+
+      - name: Build
+        run: npm run build
