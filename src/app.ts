@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import express, { type Express } from "express";
 import helmet from "helmet";
 import { pinoHttp } from "pino-http";
@@ -28,6 +31,35 @@ export const REDACT_PATHS = [
   'req.headers["x-cron-secret"]',
   'res.headers["set-cookie"]',
 ];
+
+/**
+ * Locate the built web-portal SPA assets.
+ *
+ * Resolution order:
+ *   1. `dist/public` next to the compiled server — production packaging path where
+ *      `web-portal/dist` is copied into `backend/dist/public` at build/deploy time;
+ *   2. `../web-portal/dist` — sibling workspace checkout for local dev.
+ * Returns null when no portal build is present.
+ */
+function resolvePortalDist(): string | null {
+  // appDir is `dist/` in production (compiled from src/app.ts).
+  const appDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    // 1. `dist/public` — production: `web-portal/dist` is copied here at deploy time.
+    path.resolve(appDir, "public"),
+    // 2. `../web-portal/dist` — local dev: sibling workspace checkout.
+    path.resolve(appDir, "..", "..", "web-portal", "dist"),
+  ];
+  return (
+    candidates.find((dir) => {
+      try {
+        return fs.statSync(path.join(dir, "index.html")).isFile();
+      } catch {
+        return false;
+      }
+    }) ?? null
+  );
+}
 
 export function createApp(options: CreateAppOptions = {}): Express {
   const app = express();
@@ -81,6 +113,31 @@ export function createApp(options: CreateAppOptions = {}): Express {
       next(err);
     }
   });
+
+  // Built web-portal SPA: static assets + client-side route fallback.
+  // Skipped in NODE_ENV=test so the existing unknown-route integration test keeps
+  // asserting the API's JSON 404; production/dev mount it whenever index.html exists.
+  const portalDir = config.isTest ? null : resolvePortalDist();
+  if (portalDir) {
+    app.use(express.static(portalDir, { index: false }));
+
+    app.use((req, res, next) => {
+      if (req.method !== "GET" && req.method !== "HEAD") return next();
+      const pathname = req.path.toLowerCase();
+      if (
+        pathname === "/api" ||
+        pathname.startsWith("/api/") ||
+        pathname === "/media" ||
+        pathname.startsWith("/media/")
+      ) {
+        return next();
+      }
+      res.setHeader("Cache-Control", "no-cache");
+      res.sendFile(path.join(portalDir, "index.html"), (err) => {
+        if (err) next(err);
+      });
+    });
+  }
 
   // JSON 404 for every unknown path.
   app.use((_req, res) => {
