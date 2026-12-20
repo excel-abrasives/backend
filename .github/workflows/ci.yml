@@ -58,6 +58,9 @@ jobs:
       - name: Run tests (against test database)
         env:
           TEST_DATABASE_URL: mysql://excel:excel_local_ci@127.0.0.1:3306/excel_abrasives_test
+          SESSION_SECRET: ci-session-secret-0123456789abcdef0123456789
+          JWT_SECRET: ci-jwt-secret-0123456789abcdef0123456789abcd
+          APP_ORIGIN: http://localhost:5173
         run: npm test
 
       - name: Build
