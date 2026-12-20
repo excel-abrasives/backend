@@ -50,7 +50,18 @@ async function fetchAndBuildPortal() {
     }
 
     execFileSync("npm", ["ci", "--include=dev"], { cwd: repoDir, stdio: "inherit" });
-    execFileSync("npm", ["run", "build"], { cwd: repoDir, stdio: "inherit" });
+    // Run the portal toolchain through `node <bin>.js` rather than the
+    // node_modules/.bin shims: the extracted archive on some build sandboxes
+    // loses the executable bit on those symlinks (`sh: .../.bin/vite:
+    // Permission denied`, exit 126) even though `npm ci` created them.
+    execFileSync(process.execPath, ["node_modules/typescript/bin/tsc", "-b"], {
+      cwd: repoDir,
+      stdio: "inherit",
+    });
+    execFileSync(process.execPath, ["node_modules/vite/bin/vite.js", "build"], {
+      cwd: repoDir,
+      stdio: "inherit",
+    });
 
     const distDir = join(repoDir, "dist");
     if (!existsSync(join(distDir, "index.html"))) {
