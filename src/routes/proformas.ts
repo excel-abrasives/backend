@@ -1,0 +1,926 @@
+import { randomBytes } from "node:crypto";
+import { Router, type Request } from "express";
+import { z } from "zod";
+import { Prisma, type Customer, type DispatchRule, type Proforma } from "@prisma/client";
+import { prisma } from "../db.js";
+import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
+import { conflict, forbidden, notFound, validationError } from "../lib/errors.js";
+import { param } from "../lib/http.js";
+import { formatMoney, validateDecimalInput, type DecimalInputOptions } from "../lib/money.js";
+import { newId } from "../lib/ulid.js";
+import { authenticate, canViewAllProformas } from "../middleware/auth.js";
+import { withIdempotency } from "../middleware/idempotency.js";
+import { parseOrThrow, validateBody } from "../middleware/validate.js";
+import { audit } from "../services/audit.js";
+import { allocatePiNo } from "../services/numbering.js";
+import { generateProformaPdf } from "../services/pdf.js";
+import {
+  buildRevisionSnapshot,
+  computeTotals,
+  itemsDiffer,
+  proformaDetailInclude,
+  proformaListInclude,
+  resolveItems,
+  serializeProformaDetail,
+  serializeProformaListItem,
+  type ComputedItem,
+  type ProformaDetailRow,
+  type ResolvedItemInput,
+} from "../services/proformas.js";
+import { getSettings } from "../services/settings.js";
+import { getFile, putFile } from "../services/storage.js";
+
+const DISPATCH_RULES = ["FULL", "ADVANCE", "CREDIT"] as const;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function emptyToNull(value: unknown): unknown {
+  if (typeof value === "string" && value.trim() === "") return null;
+  return value;
+}
+
+function optionalNullableText(max?: number) {
+  const base = max !== undefined ? z.string().trim().max(max) : z.string().trim();
+  return z.preprocess(emptyToNull, base.nullable().optional());
+}
+
+function decimalField(options: DecimalInputOptions) {
+  return z.union([z.string(), z.number()]).transform((value, ctx) => {
+    const result = validateDecimalInput(value, options);
+    if (!result.ok) {
+      ctx.addIssue({ code: "custom", message: result.message });
+      return z.NEVER;
+    }
+    return result.value;
+  });
+}
+
+function optionalNullableDecimal(options: DecimalInputOptions) {
+  return z.preprocess(emptyToNull, decimalField(options).nullable().optional());
+}
+
+const specSchema = z.preprocess(
+  (value) => (value === undefined ? {} : value),
+  z.custom<Record<string, unknown>>(isPlainObject, { message: "Must be a JSON object" }),
+);
+
+const proformaItemSchema = z
+  .object({
+    productId: z.string().trim().min(1),
+    variantId: z.string().trim().min(1).nullable().optional(),
+    itemName: z.string().trim().min(1).max(200),
+    spec: specSchema,
+    qty: decimalField({ min: "0.001", max: "999999999.999", scale: 3 }),
+    unit: z.string().trim().min(1).max(12),
+    rate: decimalField({ min: "0", max: "9999999999.99", scale: 2 }),
+    taxPct: decimalField({ min: "0", max: "100", scale: 2 }),
+  })
+  .strict();
+
+const itemsSchema = z.array(proformaItemSchema).min(1).max(200);
+
+const createSchema = z
+  .object({
+    customerId: z.string().trim().min(1),
+    dispatchRule: z.enum(DISPATCH_RULES).optional(),
+    requiredAdvancePct: optionalNullableDecimal({ scale: 2 }),
+    notes: optionalNullableText(),
+    terms: optionalNullableText(),
+    items: itemsSchema,
+  })
+  .strict();
+
+const patchSchema = z
+  .object({
+    customerId: z.string().trim().min(1).optional(),
+    dispatchRule: z.enum(DISPATCH_RULES).optional(),
+    requiredAdvancePct: optionalNullableDecimal({ scale: 2 }),
+    notes: optionalNullableText(),
+    terms: optionalNullableText(),
+    items: itemsSchema.optional(),
+  })
+  .strict();
+
+const reviseSchema = z
+  .object({
+    reason: optionalNullableText(2000),
+    dispatchRule: z.enum(DISPATCH_RULES).optional(),
+    requiredAdvancePct: optionalNullableDecimal({ scale: 2 }),
+    notes: optionalNullableText(),
+    terms: optionalNullableText(),
+    items: itemsSchema.optional(),
+  })
+  .strict();
+
+const cancelSchema = z
+  .object({
+    reason: z.preprocess(emptyToNull, z.string().max(4000).nullable().optional()),
+  })
+  .strict();
+
+const listQuerySchema = z
+  .object({
+    status: z.enum(["DRAFT", "ISSUED", "CANCELLED"]).optional(),
+    customerId: z.string().min(1).optional(),
+    execId: z.string().min(1).optional(),
+    from: z.string().optional(),
+    to: z.string().optional(),
+    cursor: z.string().optional(),
+    limit: z.string().optional(),
+  })
+  .strict();
+
+type ParsedItem = z.infer<typeof proformaItemSchema>;
+
+function toItemInputs(items: ParsedItem[]): ResolvedItemInput[] {
+  return items.map((item) => ({
+    productId: item.productId,
+    variantId: item.variantId ?? null,
+    itemName: item.itemName,
+    spec: item.spec,
+    qty: item.qty,
+    unit: item.unit,
+    rate: item.rate,
+    taxPct: item.taxPct,
+  }));
+}
+
+function auditBase(req: Request) {
+  const auth = req.auth!;
+  return {
+    actorId: auth.user.id,
+    actorName: auth.user.name,
+    actorRole: auth.user.role,
+    ip: req.ip ?? null,
+  };
+}
+
+function scopedProformaWhere(req: Request, id: string): Prisma.ProformaWhereInput {
+  const auth = req.auth!;
+  if (canViewAllProformas(auth)) return { id };
+  return { id, createdBy: auth.user.id };
+}
+
+async function findScopedCustomer(
+  client: Pick<Prisma.TransactionClient, "customer">,
+  req: Request,
+  customerId: string,
+): Promise<Customer> {
+  const auth = req.auth!;
+  const where: Prisma.CustomerWhereInput = canViewAllProformas(auth)
+    ? { id: customerId }
+    : { id: customerId, createdBy: auth.user.id };
+  const customer = await client.customer.findFirst({ where });
+  if (!customer) {
+    throw validationError("Validation failed", { customerId: "Unknown customer" });
+  }
+  return customer;
+}
+
+async function loadDetail(
+  client: Pick<Prisma.TransactionClient, "proforma">,
+  req: Request,
+  id: string,
+): Promise<ProformaDetailRow> {
+  const row = await client.proforma.findFirst({
+    where: scopedProformaWhere(req, id),
+    include: proformaDetailInclude,
+  });
+  if (!row) throw notFound();
+  return row;
+}
+
+function resolveCreateRule(
+  body: { dispatchRule?: DispatchRule; requiredAdvancePct?: Prisma.Decimal | null },
+  customer: Customer,
+): { dispatchRule: DispatchRule; requiredAdvancePct: Prisma.Decimal | null } {
+  const rule = body.dispatchRule ?? customer.dispatchRule;
+  if (rule === "ADVANCE") {
+    const pct = body.requiredAdvancePct ?? customer.advancePctDefault ?? null;
+    if (pct === null) {
+      throw validationError("Validation failed", {
+        requiredAdvancePct: "Required for ADVANCE rule",
+      });
+    }
+    if (pct.lte(0) || pct.gt(100)) {
+      throw validationError("Validation failed", {
+        requiredAdvancePct: "Must be greater than 0 and at most 100",
+      });
+    }
+    return { dispatchRule: rule, requiredAdvancePct: pct };
+  }
+  if (body.requiredAdvancePct !== undefined && body.requiredAdvancePct !== null) {
+    throw validationError("Validation failed", {
+      requiredAdvancePct: "Only allowed when dispatchRule is ADVANCE",
+    });
+  }
+  return { dispatchRule: rule, requiredAdvancePct: null };
+}
+
+function resolveRuleUpdate(
+  body: { dispatchRule?: DispatchRule; requiredAdvancePct?: Prisma.Decimal | null },
+  current: { dispatchRule: DispatchRule; requiredAdvancePct: Prisma.Decimal | null },
+): { dispatchRule: DispatchRule; requiredAdvancePct: Prisma.Decimal | null } {
+  const rule = body.dispatchRule ?? current.dispatchRule;
+  if (rule === "ADVANCE") {
+    const pct =
+      body.requiredAdvancePct !== undefined
+        ? body.requiredAdvancePct
+        : current.requiredAdvancePct;
+    if (pct === null || pct === undefined) {
+      throw validationError("Validation failed", {
+        requiredAdvancePct: "Required for ADVANCE rule",
+      });
+    }
+    if (pct.lte(0) || pct.gt(100)) {
+      throw validationError("Validation failed", {
+        requiredAdvancePct: "Must be greater than 0 and at most 100",
+      });
+    }
+    return { dispatchRule: rule, requiredAdvancePct: pct };
+  }
+  if (body.requiredAdvancePct !== undefined && body.requiredAdvancePct !== null) {
+    throw validationError("Validation failed", {
+      requiredAdvancePct: "Only allowed when dispatchRule is ADVANCE",
+    });
+  }
+  return { dispatchRule: rule, requiredAdvancePct: null };
+}
+
+function nullableDecimalEquals(
+  a: Prisma.Decimal | null,
+  b: Prisma.Decimal | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  return new Prisma.Decimal(a).equals(b);
+}
+
+function parseCancelBody(req: Request): { reason?: string | null } {
+  const raw = req.body as unknown;
+  if (raw === undefined || raw === null) return {};
+  if (!isPlainObject(raw)) {
+    throw validationError("Validation failed", { _root: "Expected a JSON object" });
+  }
+  if (Object.keys(raw).length === 0) return {};
+  return parseOrThrow(cancelSchema, raw);
+}
+
+function parseDateOnly(raw: string, field: string): Date {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (!match) {
+    throw validationError("Validation failed", {
+      [field]: "Must be a valid date (YYYY-MM-DD)",
+    });
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    throw validationError("Validation failed", {
+      [field]: "Must be a valid date (YYYY-MM-DD)",
+    });
+  }
+  return date;
+}
+
+function decodeProformaCursor(raw: string): { c: Date; i: string } {
+  return decodeCursor(raw, (record) => {
+    if (
+      typeof record.c === "string" &&
+      typeof record.i === "string" &&
+      record.i.length > 0
+    ) {
+      const date = new Date(record.c);
+      if (!Number.isNaN(date.getTime())) return { c: date, i: record.i };
+    }
+    return null;
+  });
+}
+
+function itemCreateRows(items: ComputedItem[]) {
+  return items.map((item) => ({
+    id: newId(),
+    productId: item.productId,
+    variantId: item.variantId,
+    itemName: item.itemName,
+    spec: item.spec as unknown as Prisma.InputJsonValue,
+    qty: item.qty,
+    unit: item.unit,
+    rate: item.rate,
+    taxPct: item.taxPct,
+    lineTotal: item.lineTotal,
+    sortIndex: item.sortIndex,
+  }));
+}
+
+function itemRowsToCreate(proformaId: string, items: ComputedItem[]) {
+  return itemCreateRows(items).map((row) => ({ ...row, proformaId }));
+}
+
+async function buildPdfBuffer(
+  company: Parameters<typeof generateProformaPdf>[0]["company"],
+  customer: Customer,
+  proforma: Pick<
+    Proforma,
+    | "piNo"
+    | "fiscalYear"
+    | "revisionNo"
+    | "issuedAt"
+    | "dispatchRule"
+    | "requiredAdvancePct"
+    | "subtotal"
+    | "discountTotal"
+    | "taxTotal"
+    | "total"
+    | "notes"
+    | "terms"
+  >,
+  items: Array<{
+    itemName: string;
+    spec: unknown;
+    qty: Prisma.Decimal;
+    unit: string;
+    rate: Prisma.Decimal;
+    taxPct: Prisma.Decimal;
+    lineTotal: Prisma.Decimal;
+  }>,
+): Promise<Buffer> {
+  return generateProformaPdf({ company, customer, proforma, items });
+}
+
+function pdfKey(proformaId: string, revisionNo: number): string {
+  return `pi/${proformaId}/rev-${revisionNo}.pdf`;
+}
+
+export function createProformasRouter(): Router {
+  const router = Router();
+  router.use(authenticate());
+
+  // ------------------------------------------------------------------ list
+  router.get("/", async (req, res, next) => {
+    try {
+      const query = parseOrThrow(listQuerySchema, req.query);
+      const auth = req.auth!;
+      const viewAll = canViewAllProformas(auth);
+      const limit = parseLimit(query.limit);
+      const cursor =
+        query.cursor !== undefined ? decodeProformaCursor(query.cursor) : undefined;
+
+      const and: Prisma.ProformaWhereInput[] = [];
+      if (query.execId !== undefined) {
+        if (!viewAll && query.execId !== auth.user.id) {
+          throw forbidden("You can only view your own proformas");
+        }
+        and.push({ createdBy: query.execId });
+      } else if (!viewAll) {
+        and.push({ createdBy: auth.user.id });
+      }
+      if (query.status !== undefined) and.push({ status: query.status });
+      if (query.customerId !== undefined) and.push({ customerId: query.customerId });
+      if (query.from !== undefined) {
+        const from = parseDateOnly(query.from, "from");
+        and.push({ createdAt: { gte: from } });
+      }
+      if (query.to !== undefined) {
+        const to = parseDateOnly(query.to, "to");
+        const nextDay = new Date(to.getTime() + 24 * 60 * 60 * 1000);
+        and.push({ createdAt: { lt: nextDay } });
+      }
+      if (cursor !== undefined) {
+        and.push({
+          OR: [
+            { createdAt: { lt: cursor.c } },
+            { createdAt: cursor.c, id: { lt: cursor.i } },
+          ],
+        });
+      }
+
+      const rows = await prisma.proforma.findMany({
+        where: and.length > 0 ? { AND: and } : {},
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        include: proformaListInclude,
+        take: limit + 1,
+      });
+
+      const hasMore = rows.length > limit;
+      const pageRows = hasMore ? rows.slice(0, limit) : rows;
+      const last = pageRows[pageRows.length - 1];
+      const nextCursor =
+        hasMore && last
+          ? encodeCursor({ c: last.createdAt.toISOString(), i: last.id })
+          : null;
+
+      res.status(200).json({
+        items: pageRows.map(serializeProformaListItem),
+        nextCursor,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ------------------------------------------------------------------ create draft
+  router.post("/", validateBody(createSchema), async (req, res, next) => {
+    try {
+      const body = req.body as z.infer<typeof createSchema>;
+      const auth = req.auth!;
+
+      const result = await withIdempotency({
+        req,
+        endpoint: "POST /api/v1/proformas",
+        entityType: "proforma",
+        statusCode: 201,
+        create: async (tx) => {
+          const customer = await findScopedCustomer(tx, req, body.customerId);
+          const rule = resolveCreateRule(body, customer);
+          const items = await resolveItems(tx, toItemInputs(body.items));
+          const totals = computeTotals(items);
+          const id = newId();
+
+          await tx.proforma.create({
+            data: {
+              id,
+              customerId: customer.id,
+              status: "DRAFT",
+              revisionNo: 0,
+              dispatchRule: rule.dispatchRule,
+              requiredAdvancePct: rule.requiredAdvancePct,
+              subtotal: totals.subtotal,
+              discountTotal: totals.discountTotal,
+              taxTotal: totals.taxTotal,
+              total: totals.total,
+              notes: body.notes ?? null,
+              terms: body.terms ?? null,
+              createdBy: auth.user.id,
+              items: { create: itemCreateRows(items) },
+            },
+          });
+
+          await audit(
+            {
+              ...auditBase(req),
+              action: "pi.created",
+              entityType: "proforma",
+              entityId: id,
+              meta: { customerId: customer.id, total: formatMoney(totals.total) },
+            },
+            tx,
+          );
+
+          const detail = await loadDetail(tx, req, id);
+          return { entityId: id, body: serializeProformaDetail(detail) };
+        },
+        replay: async (entityId) => {
+          const row = await prisma.proforma.findFirst({
+            where: scopedProformaWhere(req, entityId),
+            include: proformaDetailInclude,
+          });
+          if (!row) return null;
+          return serializeProformaDetail(row);
+        },
+      });
+
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ------------------------------------------------------------------ revisions list
+  router.get("/:id/revisions", async (req, res, next) => {
+    try {
+      const id = param(req, "id");
+      const proforma = await prisma.proforma.findFirst({
+        where: scopedProformaWhere(req, id),
+        select: { id: true },
+      });
+      if (!proforma) throw notFound();
+
+      const revisions = await prisma.proformaRevision.findMany({
+        where: { proformaId: id },
+        orderBy: [{ revisionNo: "desc" }, { id: "desc" }],
+        include: { creator: { select: { id: true, name: true } } },
+      });
+      res.status(200).json({
+        items: revisions.map((rev) => ({
+          revisionNo: rev.revisionNo,
+          snapshot: rev.snapshot,
+          reason: rev.reason,
+          createdBy: { id: rev.creator.id, name: rev.creator.name },
+          createdAt: rev.createdAt.toISOString(),
+        })),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ------------------------------------------------------------------ pdf
+  router.get("/:id/pdf", async (req, res, next) => {
+    try {
+      const id = param(req, "id");
+      const proforma = await prisma.proforma.findFirst({
+        where: scopedProformaWhere(req, id),
+        select: { id: true, status: true, revisionNo: true, piNo: true },
+      });
+      if (!proforma) throw notFound();
+      if (proforma.status === "DRAFT") {
+        throw conflict("PDF is generated when the proforma is issued");
+      }
+
+      const key = pdfKey(id, proforma.revisionNo);
+      let data: Buffer | null = null;
+      const file = await getFile(key);
+      if (file) {
+        data = file.data;
+      } else {
+        const row = await loadDetail(prisma, req, id);
+        const settings = await getSettings();
+        const buffer = await buildPdfBuffer(
+          settings.company,
+          row.customer,
+          row,
+          row.items,
+        );
+        await putFile({ key, data: buffer, contentType: "application/pdf" });
+        data = buffer;
+      }
+
+      const filename = `${proforma.piNo ?? "proforma"}.pdf`;
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
+      res.setHeader("Cache-Control", "private, no-store");
+      res.status(200).send(data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ------------------------------------------------------------------ issue
+  router.post("/:id/issue", async (req, res, next) => {
+    try {
+      const id = param(req, "id");
+
+      const detail = await prisma.$transaction(async (tx) => {
+        const target = await loadDetail(tx, req, id);
+        if (target.status !== "DRAFT") {
+          throw conflict("Only draft proformas can be issued");
+        }
+
+        const settings = await getSettings(tx);
+        const now = new Date();
+        const allocated = await allocatePiNo(tx, settings.piNumbering, now);
+        const shareToken = randomBytes(32).toString("base64url");
+
+        const updated = await tx.proforma.update({
+          where: { id: target.id },
+          data: {
+            piNo: allocated.piNo,
+            fiscalYear: allocated.fiscalYear,
+            status: "ISSUED",
+            issuedAt: now,
+            shareToken,
+          },
+        });
+
+        const pdfBuffer = await buildPdfBuffer(
+          settings.company,
+          target.customer,
+          updated,
+          target.items,
+        );
+        await putFile({
+          key: pdfKey(target.id, updated.revisionNo),
+          data: pdfBuffer,
+          contentType: "application/pdf",
+        });
+
+        await audit(
+          {
+            ...auditBase(req),
+            action: "pi.issued",
+            entityType: "proforma",
+            entityId: target.id,
+            meta: {
+              piNo: allocated.piNo,
+              fiscalYear: allocated.fiscalYear,
+              total: formatMoney(updated.total),
+            },
+          },
+          tx,
+        );
+
+        const row = await loadDetail(tx, req, id);
+        return serializeProformaDetail(row);
+      });
+
+      res.status(200).json(detail);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ------------------------------------------------------------------ revise
+  router.post("/:id/revise", validateBody(reviseSchema), async (req, res, next) => {
+    try {
+      const id = param(req, "id");
+      const body = req.body as z.infer<typeof reviseSchema>;
+      const auth = req.auth!;
+
+      const detail = await prisma.$transaction(async (tx) => {
+        const target = await loadDetail(tx, req, id);
+        if (target.status !== "ISSUED") {
+          throw conflict("Only issued proformas can be revised");
+        }
+        if (target.dispatch !== null) {
+          throw conflict("Dispatched proformas cannot be revised");
+        }
+
+        // Snapshot the pre-change state.
+        await tx.proformaRevision.create({
+          data: {
+            id: newId(),
+            proformaId: target.id,
+            revisionNo: target.revisionNo,
+            snapshot: buildRevisionSnapshot(target),
+            reason: body.reason ?? null,
+            createdBy: auth.user.id,
+          },
+        });
+
+        let dispatchRule = target.dispatchRule;
+        let requiredAdvancePct = target.requiredAdvancePct;
+        if (body.dispatchRule !== undefined || body.requiredAdvancePct !== undefined) {
+          const resolved = resolveRuleUpdate(body, target);
+          dispatchRule = resolved.dispatchRule;
+          requiredAdvancePct = resolved.requiredAdvancePct;
+        }
+
+        let computedItems: ComputedItem[] | null = null;
+        if (body.items !== undefined) {
+          computedItems = await resolveItems(tx, toItemInputs(body.items));
+          await tx.proformaItem.deleteMany({ where: { proformaId: target.id } });
+          await tx.proformaItem.createMany({
+            data: itemRowsToCreate(target.id, computedItems),
+          });
+        }
+
+        const totals = computedItems
+          ? computeTotals(computedItems)
+          : {
+              subtotal: new Prisma.Decimal(target.subtotal),
+              discountTotal: new Prisma.Decimal(target.discountTotal),
+              taxTotal: new Prisma.Decimal(target.taxTotal),
+              total: new Prisma.Decimal(target.total),
+            };
+        const notes = body.notes !== undefined ? body.notes ?? null : target.notes;
+        const terms = body.terms !== undefined ? body.terms ?? null : target.terms;
+        const newRevisionNo = target.revisionNo + 1;
+
+        const updated = await tx.proforma.update({
+          where: { id: target.id },
+          data: {
+            revisionNo: newRevisionNo,
+            dispatchRule,
+            requiredAdvancePct,
+            subtotal: totals.subtotal,
+            discountTotal: totals.discountTotal,
+            taxTotal: totals.taxTotal,
+            total: totals.total,
+            notes,
+            terms,
+          },
+        });
+
+        const settings = await getSettings(tx);
+        const pdfItems = computedItems ?? target.items;
+        const pdfBuffer = await buildPdfBuffer(
+          settings.company,
+          target.customer,
+          updated,
+          pdfItems,
+        );
+        await putFile({
+          key: pdfKey(target.id, newRevisionNo),
+          data: pdfBuffer,
+          contentType: "application/pdf",
+        });
+
+        await audit(
+          {
+            ...auditBase(req),
+            action: "pi.revised",
+            entityType: "proforma",
+            entityId: target.id,
+            meta: { revisionNo: newRevisionNo, reason: body.reason ?? null },
+          },
+          tx,
+        );
+
+        const row = await loadDetail(tx, req, id);
+        return serializeProformaDetail(row);
+      });
+
+      res.status(200).json(detail);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ------------------------------------------------------------------ cancel
+  router.post("/:id/cancel", async (req, res, next) => {
+    try {
+      const id = param(req, "id");
+      const body = parseCancelBody(req);
+
+      const detail = await prisma.$transaction(async (tx) => {
+        const target = await loadDetail(tx, req, id);
+        if (target.status !== "ISSUED") {
+          throw conflict("Only issued proformas can be cancelled");
+        }
+        if (target.dispatch !== null) {
+          throw conflict("Dispatched proformas cannot be cancelled");
+        }
+        if (target.payments.some((payment) => payment.status === "APPROVED")) {
+          throw conflict("Proformas with approved payments cannot be cancelled");
+        }
+
+        const now = new Date();
+        await tx.proforma.update({
+          where: { id: target.id },
+          data: {
+            status: "CANCELLED",
+            cancelledAt: now,
+            cancelReason: body.reason ?? null,
+          },
+        });
+
+        await audit(
+          {
+            ...auditBase(req),
+            action: "pi.cancelled",
+            entityType: "proforma",
+            entityId: target.id,
+            meta: { reason: body.reason ?? null },
+          },
+          tx,
+        );
+
+        const row = await loadDetail(tx, req, id);
+        return serializeProformaDetail(row);
+      });
+
+      res.status(200).json(detail);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ------------------------------------------------------------------ detail
+  router.get("/:id", async (req, res, next) => {
+    try {
+      const id = param(req, "id");
+      const row = await loadDetail(prisma, req, id);
+      res.status(200).json(serializeProformaDetail(row));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ------------------------------------------------------------------ patch draft
+  router.patch("/:id", validateBody(patchSchema), async (req, res, next) => {
+    try {
+      const id = param(req, "id");
+      const body = req.body as z.infer<typeof patchSchema>;
+
+      const detail = await prisma.$transaction(async (tx) => {
+        const target = await loadDetail(tx, req, id);
+        if (target.status !== "DRAFT") {
+          throw conflict("Only draft proformas can be updated");
+        }
+
+        const fields: string[] = [];
+        const data: Prisma.ProformaUncheckedUpdateInput = {};
+
+        if (body.customerId !== undefined) {
+          const customer = await findScopedCustomer(tx, req, body.customerId);
+          if (customer.id !== target.customerId) {
+            data.customerId = customer.id;
+            fields.push("customerId");
+          }
+        }
+
+        if (body.dispatchRule !== undefined || body.requiredAdvancePct !== undefined) {
+          const resolved = resolveRuleUpdate(body, target);
+          if (resolved.dispatchRule !== target.dispatchRule) {
+            data.dispatchRule = resolved.dispatchRule;
+            fields.push("dispatchRule");
+          }
+          if (
+            !nullableDecimalEquals(target.requiredAdvancePct, resolved.requiredAdvancePct)
+          ) {
+            data.requiredAdvancePct = resolved.requiredAdvancePct;
+            fields.push("requiredAdvancePct");
+          }
+        }
+
+        if (body.items !== undefined) {
+          const computed = await resolveItems(tx, toItemInputs(body.items));
+          if (itemsDiffer(target.items, computed)) {
+            const totals = computeTotals(computed);
+            await tx.proformaItem.deleteMany({ where: { proformaId: target.id } });
+            await tx.proformaItem.createMany({
+              data: itemRowsToCreate(target.id, computed),
+            });
+            data.subtotal = totals.subtotal;
+            data.discountTotal = totals.discountTotal;
+            data.taxTotal = totals.taxTotal;
+            data.total = totals.total;
+            fields.push("items");
+          }
+        }
+
+        if (body.notes !== undefined) {
+          const nextNotes = body.notes ?? null;
+          if (nextNotes !== target.notes) {
+            data.notes = nextNotes;
+            fields.push("notes");
+          }
+        }
+        if (body.terms !== undefined) {
+          const nextTerms = body.terms ?? null;
+          if (nextTerms !== target.terms) {
+            data.terms = nextTerms;
+            fields.push("terms");
+          }
+        }
+
+        if (fields.length > 0) {
+          await tx.proforma.update({ where: { id: target.id }, data });
+          await audit(
+            {
+              ...auditBase(req),
+              action: "pi.updated",
+              entityType: "proforma",
+              entityId: target.id,
+              meta: { fields },
+            },
+            tx,
+          );
+        }
+
+        const row = await loadDetail(tx, req, id);
+        return serializeProformaDetail(row);
+      });
+
+      res.status(200).json(detail);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ------------------------------------------------------------------ delete draft
+  router.delete("/:id", async (req, res, next) => {
+    try {
+      const id = param(req, "id");
+
+      await prisma.$transaction(async (tx) => {
+        const target = await tx.proforma.findFirst({
+          where: scopedProformaWhere(req, id),
+        });
+        if (!target) throw notFound();
+        if (target.status !== "DRAFT") {
+          throw conflict("Only draft proformas can be deleted");
+        }
+
+        await tx.proforma.delete({ where: { id: target.id } });
+        await audit(
+          {
+            ...auditBase(req),
+            action: "pi.deleted",
+            entityType: "proforma",
+            entityId: target.id,
+            meta: {
+              customerId: target.customerId,
+              total: formatMoney(target.total),
+            },
+          },
+          tx,
+        );
+      });
+
+      res.status(204).send();
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  return router;
+}

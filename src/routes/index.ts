@@ -5,6 +5,7 @@ import { createAuthRouter } from "./auth.js";
 import { createCatalogueRouter } from "./catalogue.js";
 import { createCustomersRouter } from "./customers.js";
 import { createPublicRouter, type PublicRouterOptions } from "./public.js";
+import { createProformasRouter } from "./proformas.js";
 import { createSettingsRouter } from "./settings.js";
 import { createUsersRouter } from "./users.js";
 import type { AppLimiters } from "../middleware/rateLimit.js";
@@ -20,6 +21,7 @@ export function createApiRouter(
   router.use("/admin", createAdminRouter(limiters, options));
   router.use("/products", createCatalogueRouter());
   router.use("/customers", createCustomersRouter());
+  router.use("/proformas", createProformasRouter());
   router.use("/settings", createSettingsRouter());
   router.use("/users", createUsersRouter());
   return router;

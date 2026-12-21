@@ -37,6 +37,7 @@
     "image-size": "^2.4.0",
     "jsonwebtoken": "^9.0.2",
     "multer": "^2.5.0",
+    "pdfkit": "^0.21.0",
     "pino": "^10.1.0",
     "pino-http": "^11.0.0",
     "prisma": "6.19.3",
@@ -46,6 +47,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
+    "@types/pdfkit": "^0.17.7",
     "@types/supertest": "^6.0.3",
     "eslint": "^9.39.5",
     "globals": "^16.5.0",
