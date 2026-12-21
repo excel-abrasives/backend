@@ -1,21 +1,29 @@
 import { Router, type Request, type RequestHandler } from "express";
 import { z } from "zod";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { config } from "../config.js";
 import { prisma } from "../db.js";
-import { notFound, validationError } from "../lib/errors.js";
+import { conflict, notFound, validationError } from "../lib/errors.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
+import { formatMoney } from "../lib/money.js";
+import { param } from "../lib/http.js";
 import { hashToken } from "../lib/tokens.js";
 import { newId } from "../lib/ulid.js";
 import type { AppLimiters } from "../middleware/rateLimit.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
+import { audit } from "../services/audit.js";
 import {
   productDetailInclude,
   serializeProductCard,
   serializeProductDetail,
 } from "../services/catalogue.js";
 import { sendEnquiryEmail, type EmailLogger } from "../services/email.js";
+import { generateProformaPdf } from "../services/pdf.js";
+import { computePaid, proformaDetailInclude } from "../services/proformas.js";
+import { getSettings } from "../services/settings.js";
+import { getFile, putFile } from "../services/storage.js";
 import { verifyTurnstileToken, type TurnstileVerifyFn } from "../services/turnstile.js";
+import { buildUpiUri, generateQrDataUrl } from "../services/upi.js";
 
 export const PUBLIC_CACHE_CONTROL =
   "public, max-age=0, s-maxage=300, stale-while-revalidate=600";
@@ -96,6 +104,46 @@ function toNull(value: string | undefined): string | null {
   return value === undefined || value === "" ? null : value;
 }
 
+function emptyToNull(value: unknown): unknown {
+  if (typeof value === "string" && value.trim() === "") return null;
+  return value;
+}
+
+const claimSchema = z
+  .object({
+    name: z.preprocess(emptyToNull, z.string().trim().max(120).nullable().optional()),
+    reference: z.preprocess(emptyToNull, z.string().trim().max(120).nullable().optional()),
+    turnstileToken: z.string().max(2048).optional(),
+  })
+  .strict();
+
+const payInclude = {
+  customer: { select: { name: true } },
+  payments: { select: { amount: true, status: true } },
+} satisfies Prisma.ProformaInclude;
+
+function amountDueFor(
+  total: Prisma.Decimal,
+  payments: Array<{ amount: Prisma.Decimal; status: string }>,
+): Prisma.Decimal {
+  let approved = new Prisma.Decimal(0);
+  for (const payment of payments) {
+    if (payment.status === "APPROVED") approved = approved.plus(payment.amount);
+  }
+  const due = new Prisma.Decimal(total).minus(approved);
+  return due.gt(0) ? due : new Prisma.Decimal(0);
+}
+
+/** Today's calendar date in IST, stored as UTC midnight for a `@db.Date` column. */
+function todayIstDate(): Date {
+  const ist = new Date(Date.now() + 5.5 * 3600_000);
+  return new Date(`${ist.toISOString().slice(0, 10)}T00:00:00.000Z`);
+}
+
+function pdfKey(proformaId: string, revisionNo: number): string {
+  return `pi/${proformaId}/rev-${revisionNo}.pdf`;
+}
+
 function emailLogger(req: Request): EmailLogger | undefined {
   const log = req.log;
   if (!log) return undefined;
@@ -114,9 +162,15 @@ export function createPublicRouter(
   const router = Router();
 
   // Public GETs are cacheable; enquiry POST (and any other mutation) is never cached.
+  // The payment page is dynamic (amount due / claims) and always no-store.
   router.use((req, res, next) => {
-    if (req.method === "GET") res.setHeader("Cache-Control", PUBLIC_CACHE_CONTROL);
-    else res.setHeader("Cache-Control", "no-store");
+    if (req.path.startsWith("/pay/")) {
+      res.setHeader("Cache-Control", "no-store");
+    } else if (req.method === "GET") {
+      res.setHeader("Cache-Control", PUBLIC_CACHE_CONTROL);
+    } else {
+      res.setHeader("Cache-Control", "no-store");
+    }
     next();
   });
 
@@ -331,6 +385,8 @@ export function createPublicRouter(
   });
 
   const enquiriesLimiter = limiters?.publicEnquiries ?? passThrough;
+  const publicPayLimiter = limiters?.publicPay ?? passThrough;
+  const payClaimsLimiter = limiters?.payClaims ?? passThrough;
   const injectedVerify = options.turnstileVerify;
   const configuredKey = (config.TURNSTILE_SECRET_KEY ?? "").trim();
 
@@ -452,6 +508,208 @@ export function createPublicRouter(
       }
     },
   );
+
+  // ------------------------------------------------------------------ public payment page
+
+  router.get("/pay/:shareToken", publicPayLimiter, async (req, res, next) => {
+    try {
+      const shareToken = param(req, "shareToken");
+      const proforma = await prisma.proforma.findUnique({
+        where: { shareToken },
+        include: payInclude,
+      });
+      if (!proforma) throw notFound();
+
+      const settings = await getSettings();
+      const amountDue = amountDueFor(proforma.total, proforma.payments);
+      const amountDueStr = formatMoney(amountDue);
+      const paid = computePaid(proforma, proforma.payments);
+      const claimPending = proforma.payments.some((payment) => payment.status === "CLAIMED");
+      const canClaim =
+        amountDue.gt(0) && proforma.status !== "CANCELLED" && !claimPending;
+      const upiUri = buildUpiUri({
+        upiVpa: settings.payment.upiVpa,
+        payeeName: settings.payment.payeeName,
+        amountDue: amountDueStr,
+        piNo: proforma.piNo ?? "",
+        upiNoteTemplate: settings.payment.upiNoteTemplate,
+      });
+      const qrDataUrl = upiUri ? await generateQrDataUrl(upiUri) : null;
+
+      res.status(200).json({
+        companyName: settings.company.name || settings.company.legalName || "",
+        piNo: proforma.piNo ?? "",
+        customerName: proforma.customer.name,
+        total: formatMoney(proforma.total),
+        approvedPaid: paid.approvedTotal,
+        amountDue: amountDueStr,
+        paidStatus: paid.paidStatus,
+        status: proforma.status,
+        upiUri,
+        qrDataUrl,
+        canClaim,
+        claimPending,
+        updatedAt: proforma.updatedAt.toISOString(),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    "/pay/:shareToken/claims",
+    payClaimsLimiter,
+    validateBody(claimSchema),
+    async (req, res, next) => {
+      try {
+        const shareToken = param(req, "shareToken");
+        const body = req.body as z.infer<typeof claimSchema>;
+        const ip = req.ip ?? null;
+
+        // Turnstile: dev bypass when no key and no injected verifier; otherwise fail closed.
+        const verifyRequired = injectedVerify !== undefined || configuredKey !== "";
+        if (verifyRequired) {
+          const token =
+            typeof body.turnstileToken === "string" && body.turnstileToken.trim() !== ""
+              ? body.turnstileToken
+              : null;
+          if (!token) {
+            throw validationError("Validation failed", {
+              turnstileToken: "Verification failed",
+            });
+          }
+          let ok = false;
+          try {
+            ok = injectedVerify
+              ? await injectedVerify(token, ip)
+              : await verifyTurnstileToken(token, ip);
+          } catch {
+            ok = false;
+          }
+          if (!ok) {
+            throw validationError("Validation failed", {
+              turnstileToken: "Verification failed",
+            });
+          }
+        }
+
+        await prisma.$transaction(async (tx) => {
+          const proforma = await tx.proforma.findUnique({
+            where: { shareToken },
+            include: { customer: { select: { name: true } } },
+          });
+          if (!proforma) throw notFound();
+
+          // Serialise concurrent claims against the same PI.
+          await tx.$queryRaw`SELECT id FROM proformas WHERE id = ${proforma.id} FOR UPDATE`;
+
+          const payments = await tx.payment.findMany({
+            where: {
+              proformaId: proforma.id,
+              status: { in: ["APPROVED", "CLAIMED"] },
+            },
+            select: { amount: true, status: true },
+          });
+          const claimPending = payments.some((p) => p.status === "CLAIMED");
+          const amountDue = amountDueFor(proforma.total, payments);
+
+          if (claimPending) {
+            throw conflict("A payment report is already awaiting confirmation");
+          }
+          if (proforma.status !== "ISSUED") {
+            throw conflict("This proforma invoice cannot accept payment claims");
+          }
+          if (amountDue.lte(0)) {
+            throw conflict("Nothing is due on this proforma invoice");
+          }
+
+          const created = await tx.payment.create({
+            data: {
+              id: newId(),
+              proformaId: proforma.id,
+              customerId: proforma.customerId,
+              amount: amountDue,
+              mode: "UPI",
+              reference: body.reference ?? null,
+              paidOn: todayIstDate(),
+              source: "CUSTOMER_LINK",
+              status: "CLAIMED",
+              createdBy: null,
+            },
+          });
+
+          await audit(
+            {
+              actorId: null,
+              actorName: body.name ?? "Customer link",
+              actorRole: null,
+              action: "payment.claimed",
+              entityType: "payment",
+              entityId: created.id,
+              meta: {
+                proformaId: proforma.id,
+                amount: formatMoney(amountDue),
+                source: "CUSTOMER_LINK",
+              },
+              ip,
+            },
+            tx,
+          );
+
+          return created;
+        });
+
+        res.setHeader("Cache-Control", "no-store");
+        res.status(201).json({
+          message: "Payment reported — awaiting confirmation from Excel Abrasives",
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get("/pay/:shareToken/pi.pdf", publicPayLimiter, async (req, res, next) => {
+    try {
+      const shareToken = param(req, "shareToken");
+      const proforma = await prisma.proforma.findUnique({
+        where: { shareToken },
+        select: { id: true, status: true, revisionNo: true, piNo: true },
+      });
+      if (!proforma) throw notFound();
+      if (proforma.status !== "ISSUED") throw notFound();
+
+      const key = pdfKey(proforma.id, proforma.revisionNo);
+      let data: Buffer | null = null;
+      const file = await getFile(key);
+      if (file) {
+        data = file.data;
+      } else {
+        const row = await prisma.proforma.findUnique({
+          where: { id: proforma.id },
+          include: proformaDetailInclude,
+        });
+        if (!row) throw notFound();
+        const settings = await getSettings();
+        const buffer = await generateProformaPdf({
+          company: settings.company,
+          customer: row.customer,
+          proforma: row,
+          items: row.items,
+        });
+        await putFile({ key, data: buffer, contentType: "application/pdf" });
+        data = buffer;
+      }
+
+      const filename = `${(proforma.piNo ?? "proforma").replaceAll("/", "-")}.pdf`;
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
+      res.setHeader("Cache-Control", "private, no-store");
+      res.status(200).send(data);
+    } catch (err) {
+      next(err);
+    }
+  });
 
   return router;
 }

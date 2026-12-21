@@ -53,6 +53,8 @@ export interface RateLimitConfig {
   refreshPerMin: number;
   globalPerMin: number;
   enquiriesPerHour: number;
+  payPerMin: number;
+  claimsPerHour: number;
   uploadsPerMin: number;
 }
 
@@ -64,6 +66,8 @@ export interface AppLimiters {
   appRefresh: RequestHandler;
   global: RequestHandler;
   publicEnquiries: RequestHandler;
+  publicPay: RequestHandler;
+  payClaims: RequestHandler;
   uploads: RequestHandler;
 }
 
@@ -75,6 +79,8 @@ export function defaultRateLimits(): RateLimitConfig {
     refreshPerMin: 60,
     globalPerMin: config.GLOBAL_RATE_LIMIT_PER_MIN,
     enquiriesPerHour: 5,
+    payPerMin: 30,
+    claimsPerHour: 5,
     uploadsPerMin: 60,
   };
 }
@@ -84,6 +90,8 @@ const ACCOUNT_MSG = "Too many failed login attempts. Try again later.";
 const REFRESH_MSG = "Too many requests. Try again later.";
 const GLOBAL_MSG = "Too many requests. Try again later.";
 const ENQUIRY_MSG = "Too many enquiries. Try again later.";
+const PAY_MSG = "Too many requests. Try again later.";
+const CLAIMS_MSG = "Too many payment reports. Try again later.";
 const UPLOAD_MSG = "Too many uploads. Try again later.";
 
 export function buildLimiters(cfg: RateLimitConfig): AppLimiters {
@@ -130,6 +138,18 @@ export function buildLimiters(cfg: RateLimitConfig): AppLimiters {
       windowMs: 60 * 60_000,
       limit: cfg.enquiriesPerHour,
       message: ENQUIRY_MSG,
+      keyGenerator: ipKey,
+    }),
+    publicPay: createLimiter({
+      windowMs: 60_000,
+      limit: cfg.payPerMin,
+      message: PAY_MSG,
+      keyGenerator: ipKey,
+    }),
+    payClaims: createLimiter({
+      windowMs: 60 * 60_000,
+      limit: cfg.claimsPerHour,
+      message: CLAIMS_MSG,
       keyGenerator: ipKey,
     }),
     uploads: createLimiter({

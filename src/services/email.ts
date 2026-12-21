@@ -132,3 +132,104 @@ export async function sendEnquiryEmail(
     log.error({ err, enquiryId: input.id }, "enquiry email failed");
   }
 }
+
+export interface ProformaEmailAttachment {
+  filename: string;
+  content: Buffer;
+}
+
+export interface ProformaEmailInput {
+  piNo: string;
+  companyName: string;
+  customerName: string;
+  /** To-address (the share recipient from the request body). */
+  customerEmail: string;
+  total: string;
+  amountDue: string;
+  shareUrl: string;
+  notes?: string | null;
+  attachments: ProformaEmailAttachment[];
+}
+
+export interface ProformaEmailDeps {
+  fetch?: typeof globalThis.fetch;
+  apiKey?: string;
+  mailFrom?: string;
+  log?: EmailLogger;
+}
+
+export interface ProformaEmailResult {
+  sent: boolean;
+}
+
+function buildProformaEmailText(input: ProformaEmailInput): string {
+  const lines = [
+    `Dear ${input.customerName},`,
+    "",
+    `Please find attached Proforma Invoice ${input.piNo} from ${input.companyName}.`,
+    "",
+    `PI No: ${input.piNo}`,
+    `Total: INR ${input.total}`,
+    `Amount due: INR ${input.amountDue}`,
+    `Payment link: ${input.shareUrl}`,
+  ];
+  if (input.notes && input.notes.trim() !== "") {
+    lines.push("", "Notes:", input.notes);
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Best-effort proforma share email via Resend, with PDF + QR attachments.
+ * Never throws: missing config logs a skip, network/API failures are logged and swallowed.
+ */
+export async function sendProformaEmail(
+  input: ProformaEmailInput,
+  deps: ProformaEmailDeps = {},
+): Promise<ProformaEmailResult> {
+  const log = deps.log ?? defaultLog;
+  const apiKey = (deps.apiKey ?? config.RESEND_API_KEY ?? "").trim();
+  const mailFrom = (deps.mailFrom ?? config.MAIL_FROM ?? "").trim();
+
+  if (!apiKey || !mailFrom) {
+    log.info({ piNo: input.piNo }, "proforma email skipped: Resend not configured");
+    return { sent: false };
+  }
+
+  const fetchFn = deps.fetch ?? globalThis.fetch;
+  const subject = `Proforma Invoice ${input.piNo} from ${input.companyName}`;
+  const text = buildProformaEmailText(input);
+  const attachments = input.attachments.map((attachment) => ({
+    filename: attachment.filename,
+    content: attachment.content.toString("base64"),
+  }));
+
+  try {
+    const res = await fetchFn(RESEND_API_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: mailFrom,
+        to: [input.customerEmail],
+        subject,
+        text,
+        attachments,
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const ok = (res as { ok?: boolean }).ok;
+    const status = (res as { status?: number }).status;
+    if (ok === false || (typeof status === "number" && (status < 200 || status >= 300))) {
+      log.error({ piNo: input.piNo, status }, "proforma email failed");
+      return { sent: false };
+    }
+    log.info({ piNo: input.piNo, recipient: input.customerEmail }, "proforma email sent");
+    return { sent: true };
+  } catch (err) {
+    log.error({ err, piNo: input.piNo }, "proforma email failed");
+    return { sent: false };
+  }
+}

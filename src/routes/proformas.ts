@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { Router, type Request } from "express";
 import { z } from "zod";
 import { Prisma, type Customer, type DispatchRule, type Proforma } from "@prisma/client";
+import { config } from "../config.js";
 import { prisma } from "../db.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
 import { conflict, forbidden, notFound, validationError } from "../lib/errors.js";
@@ -12,6 +13,7 @@ import { authenticate, canViewAllProformas } from "../middleware/auth.js";
 import { withIdempotency } from "../middleware/idempotency.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
 import { audit } from "../services/audit.js";
+import { sendProformaEmail, type ProformaEmailAttachment } from "../services/email.js";
 import { allocatePiNo } from "../services/numbering.js";
 import { generateProformaPdf } from "../services/pdf.js";
 import {
@@ -29,6 +31,7 @@ import {
 } from "../services/proformas.js";
 import { getSettings } from "../services/settings.js";
 import { getFile, putFile } from "../services/storage.js";
+import { buildUpiUri, generateQrPngBuffer } from "../services/upi.js";
 
 const DISPATCH_RULES = ["FULL", "ADVANCE", "CREDIT"] as const;
 
@@ -117,6 +120,14 @@ const reviseSchema = z
 const cancelSchema = z
   .object({
     reason: z.preprocess(emptyToNull, z.string().max(4000).nullable().optional()),
+  })
+  .strict();
+
+const shareSchema = z
+  .object({
+    channel: z.enum(["WHATSAPP", "EMAIL"]),
+    recipient: z.string().trim().min(1).max(190),
+    shareSheet: z.boolean().optional(),
   })
   .strict();
 
@@ -558,6 +569,131 @@ export function createProformasRouter(): Router {
       res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
       res.setHeader("Cache-Control", "private, no-store");
       res.status(200).send(data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ------------------------------------------------------------------ shares
+  router.post("/:id/shares", validateBody(shareSchema), async (req, res, next) => {
+    try {
+      const id = param(req, "id");
+      const body = req.body as z.infer<typeof shareSchema>;
+      const auth = req.auth!;
+
+      const target = await prisma.proforma.findFirst({
+        where: scopedProformaWhere(req, id),
+        include: {
+          customer: true,
+          payments: { select: { amount: true, status: true } },
+        },
+      });
+      if (!target) throw notFound();
+      if (target.status !== "ISSUED") {
+        throw conflict("Only issued proformas can be shared");
+      }
+
+      let meta: Record<string, unknown>;
+      if (body.channel === "WHATSAPP") {
+        meta = body.shareSheet === true ? { shareSheet: true } : {};
+      } else {
+        const settings = await getSettings();
+        const amountDue = (() => {
+          let approved = new Prisma.Decimal(0);
+          for (const payment of target.payments) {
+            if (payment.status === "APPROVED") approved = approved.plus(payment.amount);
+          }
+          const due = new Prisma.Decimal(target.total).minus(approved);
+          return due.gt(0) ? due : new Prisma.Decimal(0);
+        })();
+        const safePiNo = (target.piNo ?? "proforma").replaceAll("/", "-");
+        const key = pdfKey(target.id, target.revisionNo);
+
+        let pdfData: Buffer | null = null;
+        const file = await getFile(key);
+        if (file) {
+          pdfData = file.data;
+        } else {
+          const row = await loadDetail(prisma, req, id);
+          const buffer = await buildPdfBuffer(
+            settings.company,
+            row.customer,
+            row,
+            row.items,
+          );
+          await putFile({ key, data: buffer, contentType: "application/pdf" });
+          pdfData = buffer;
+        }
+
+        const attachments: ProformaEmailAttachment[] = [
+          { filename: `${safePiNo}.pdf`, content: pdfData },
+        ];
+        const upiUri = buildUpiUri({
+          upiVpa: settings.payment.upiVpa,
+          payeeName: settings.payment.payeeName,
+          amountDue: formatMoney(amountDue),
+          piNo: target.piNo ?? "",
+          upiNoteTemplate: settings.payment.upiNoteTemplate,
+        });
+        if (upiUri !== null) {
+          const qrPng = await generateQrPngBuffer(upiUri);
+          attachments.push({ filename: `${safePiNo}-upi-qr.png`, content: qrPng });
+        }
+
+        let emailSent = false;
+        try {
+          const result = await sendProformaEmail({
+            piNo: target.piNo ?? "",
+            companyName: settings.company.name || settings.company.legalName || "",
+            customerName: target.customer.name,
+            customerEmail: body.recipient,
+            total: formatMoney(target.total),
+            amountDue: formatMoney(amountDue),
+            shareUrl: `${config.APP_ORIGIN}/pay/${target.shareToken ?? ""}`,
+            notes: target.notes,
+            attachments,
+          });
+          emailSent = result.sent === true;
+        } catch {
+          emailSent = false;
+        }
+        meta = { emailSent };
+      }
+
+      const shareId = newId();
+      const now = new Date();
+      await prisma.$transaction(async (tx) => {
+        await tx.share.create({
+          data: {
+            id: shareId,
+            proformaId: target.id,
+            channel: body.channel,
+            recipient: body.recipient,
+            sentBy: auth.user.id,
+            sentAt: now,
+            meta: meta as Prisma.InputJsonValue,
+          },
+        });
+        await audit(
+          {
+            ...auditBase(req),
+            action: "pi.shared",
+            entityType: "proforma",
+            entityId: target.id,
+            meta: { channel: body.channel, recipient: body.recipient },
+          },
+          tx,
+        );
+      });
+
+      res.status(201).json({
+        id: shareId,
+        channel: body.channel,
+        recipient: body.recipient,
+        sentBy: { id: auth.user.id, name: auth.user.name },
+        sentAt: now.toISOString(),
+        meta,
+      });
     } catch (err) {
       next(err);
     }
