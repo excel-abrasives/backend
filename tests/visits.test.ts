@@ -1,0 +1,891 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import crypto from "node:crypto";
+import { beforeAll, describe, expect, it } from "vitest";
+import request from "supertest";
+import type { Express } from "express";
+import { Prisma } from "@prisma/client";
+import { createApp } from "../src/app.js";
+import { config } from "../src/config.js";
+import { prisma } from "../src/db.js";
+import { newId } from "../src/lib/ulid.js";
+import { hashPassword } from "../src/services/auth.js";
+import { resetDb } from "./db.js";
+
+const ORIGIN = "http://localhost:5173";
+const API = "/api/v1";
+
+const EXEC1_EMAIL = "visits-exec1@test.local";
+const EXEC1_PASSWORD = "VisitsExec1Pass123!";
+const EXEC2_EMAIL = "visits-exec2@test.local";
+const EXEC2_PASSWORD = "VisitsExec2Pass123!";
+const MANAGER_EMAIL = "visits-manager@test.local";
+const MANAGER_PASSWORD = "VisitsManagerPass123!";
+
+let app: Express;
+let exec1Id: string;
+let exec1Name: string;
+let exec2Id: string;
+let exec1Cookie: string;
+let exec2Cookie: string;
+let managerCookie: string;
+let baseCustomerId: string;
+
+const JPEG_BUFFER = Buffer.from([
+  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9,
+]);
+
+const VISIT_KEYS = [
+  "id",
+  "exec",
+  "customerId",
+  "placeName",
+  "lat",
+  "lng",
+  "accuracyM",
+  "notes",
+  "checkedInAt",
+  "checkedOutAt",
+  "receivedAt",
+  "createdAt",
+  "photos",
+].sort();
+
+const LIST_ITEM_KEYS = [
+  "id",
+  "exec",
+  "customerId",
+  "placeName",
+  "lat",
+  "lng",
+  "accuracyM",
+  "notes",
+  "checkedInAt",
+  "checkedOutAt",
+  "receivedAt",
+  "createdAt",
+  "photoCount",
+  "syncState",
+].sort();
+
+const PHOTO_KEYS = [
+  "id",
+  "takenAtDevice",
+  "lat",
+  "lng",
+  "accuracyM",
+  "deviceId",
+  "width",
+  "height",
+  "bytes",
+  "sha256",
+  "receivedAt",
+  "fileUrl",
+].sort();
+
+function extractCookie(res: request.Response, name: string): string | undefined {
+  const raw = res.headers["set-cookie"];
+  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  for (const c of cookies) {
+    if (c.startsWith(`${name}=`)) return c.split(";")[0];
+  }
+  return undefined;
+}
+
+async function login(email: string, password: string): Promise<string> {
+  const res = await request(app)
+    .post(`${API}/auth/login`)
+    .set("X-Requested-With", "fetch")
+    .set("Origin", ORIGIN)
+    .send({ email, password });
+  expect(res.status).toBe(200);
+  return extractCookie(res, "ea_session")!;
+}
+
+function withCookie(req: request.Test, cookie: string): request.Test {
+  return req
+    .set("Cookie", cookie)
+    .set("X-Requested-With", "fetch")
+    .set("Origin", ORIGIN);
+}
+
+async function createUserDirect(input: {
+  email: string;
+  password: string;
+  role: "MANAGER" | "SALES_EXEC";
+  permissions?: string[];
+  name: string;
+}): Promise<{ id: string; name: string }> {
+  const id = newId();
+  await prisma.user.create({
+    data: {
+      id,
+      name: input.name,
+      email: input.email,
+      phone: null,
+      passwordHash: await hashPassword(input.password),
+      role: input.role,
+      permissions: input.permissions ?? [],
+      isActive: true,
+      mustChangePassword: false,
+    },
+  });
+  return { id, name: input.name };
+}
+
+async function createCustomerDirect(createdBy: string, name?: string): Promise<string> {
+  const id = newId();
+  await prisma.customer.create({
+    data: {
+      id,
+      name: name ?? `Customer ${id}`,
+      contactPerson: "Ravi Kumar",
+      mobile: "9876500001",
+      email: "buyer@example.test",
+      billingAddress: "12 Industrial Area, Faridabad",
+      gstin: "06ABCDE1234F1Z5",
+      stateCode: "06",
+      dispatchRule: "ADVANCE",
+      advancePctDefault: new Prisma.Decimal("50"),
+      createdBy,
+    },
+  });
+  return id;
+}
+
+function visitBody(overrides: Record<string, unknown> = {}) {
+  return {
+    placeName: "Site A",
+    lat: "28.4089123",
+    lng: "77.3177894",
+    accuracyM: "5.5",
+    notes: "Gate closed",
+    checkedInAt: "2026-12-01T10:00:00.000Z",
+    ...overrides,
+  };
+}
+
+async function createVisit(
+  cookie: string,
+  overrides: Record<string, unknown> = {},
+): Promise<request.Response> {
+  return withCookie(request(app).post(`${API}/visits`), cookie).send(visitBody(overrides));
+}
+
+function photoFields(overrides: Record<string, string> = {}): Record<string, string> {
+  return {
+    takenAtDevice: "2026-12-01T10:05:00.000Z",
+    lat: "28.4089123",
+    lng: "77.3177894",
+    accuracyM: "5.5",
+    deviceId: "device-1",
+    width: "1280",
+    height: "720",
+    ...overrides,
+  };
+}
+
+function uploadPhoto(
+  cookie: string,
+  visitId: string,
+  options: {
+    buffer?: Buffer;
+    fields?: Record<string, string>;
+    idemKey?: string;
+    omitFile?: boolean;
+  } = {},
+): request.Test {
+  let req = withCookie(request(app).post(`${API}/visits/${visitId}/photos`), cookie);
+  if (options.idemKey !== undefined) req = req.set("Idempotency-Key", options.idemKey);
+  const fields = options.fields ?? photoFields();
+  for (const [key, value] of Object.entries(fields)) {
+    req = req.field(key, value);
+  }
+  if (!options.omitFile) {
+    req = req.attach("file", options.buffer ?? JPEG_BUFFER, {
+      filename: "photo.jpg",
+      contentType: "image/jpeg",
+    });
+  }
+  return req;
+}
+
+function binaryGet(url: string, cookie?: string) {
+  let req = request(app).get(url);
+  if (cookie) req = req.set("Cookie", cookie);
+  return req
+    .buffer(true)
+    .parse((response, callback) => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.on("end", () => callback(null, Buffer.concat(chunks)));
+    });
+}
+
+beforeAll(async () => {
+  app = createApp({ rateLimits: "off" });
+  await resetDb();
+
+  const exec1 = await createUserDirect({
+    email: EXEC1_EMAIL,
+    password: EXEC1_PASSWORD,
+    role: "SALES_EXEC",
+    name: "Exec One",
+  });
+  exec1Id = exec1.id;
+  exec1Name = exec1.name;
+  const exec2 = await createUserDirect({
+    email: EXEC2_EMAIL,
+    password: EXEC2_PASSWORD,
+    role: "SALES_EXEC",
+    name: "Exec Two",
+  });
+  exec2Id = exec2.id;
+  await createUserDirect({
+    email: MANAGER_EMAIL,
+    password: MANAGER_PASSWORD,
+    role: "MANAGER",
+    permissions: ["visits.view_all"],
+    name: "Meera Manager",
+  });
+
+  exec1Cookie = await login(EXEC1_EMAIL, EXEC1_PASSWORD);
+  exec2Cookie = await login(EXEC2_EMAIL, EXEC2_PASSWORD);
+  managerCookie = await login(MANAGER_EMAIL, MANAGER_PASSWORD);
+
+  baseCustomerId = await createCustomerDirect(exec1Id, "Base Customer");
+});
+
+describe("Visits authentication", () => {
+  it("rejects unauthenticated requests", async () => {
+    expect((await request(app).get(`${API}/visits`)).status).toBe(401);
+    const create = await request(app)
+      .post(`${API}/visits`)
+      .set("X-Requested-With", "fetch")
+      .set("Origin", ORIGIN)
+      .send(visitBody());
+    expect(create.status).toBe(401);
+    expect((await request(app).get(`${API}/visits/abc`)).status).toBe(401);
+    const patch = await request(app)
+      .patch(`${API}/visits/abc`)
+      .set("X-Requested-With", "fetch")
+      .set("Origin", ORIGIN)
+      .send({ notes: "x" });
+    expect(patch.status).toBe(401);
+    const photo = await request(app)
+      .post(`${API}/visits/abc/photos`)
+      .set("X-Requested-With", "fetch")
+      .set("Origin", ORIGIN)
+      .attach("file", JPEG_BUFFER, { filename: "p.jpg", contentType: "image/jpeg" });
+    expect(photo.status).toBe(401);
+    expect((await request(app).get(`${API}/visits/photos/abc/file`)).status).toBe(401);
+  });
+});
+
+describe("POST /api/v1/visits (check-in)", () => {
+  it("creates a visit with the exact shape, numeric coordinates and server receivedAt", async () => {
+    const before = Date.now();
+    const res = await createVisit(exec1Cookie, {
+      placeName: "  Site A  ",
+      lat: 28.4089123,
+      lng: "77.3177894",
+      accuracyM: "5.5",
+      notes: "   ",
+      checkedInAt: "2026-12-01T10:00:00.000Z",
+    });
+    const after = Date.now();
+
+    expect(res.status).toBe(201);
+    expect(Object.keys(res.body).sort()).toEqual(VISIT_KEYS);
+    expect(res.body).toMatchObject({
+      exec: { id: exec1Id, name: exec1Name },
+      customerId: null,
+      placeName: "Site A",
+      lat: 28.4089123,
+      lng: 77.3177894,
+      accuracyM: 5.5,
+      notes: null,
+      checkedInAt: "2026-12-01T10:00:00.000Z",
+      checkedOutAt: null,
+      photos: [],
+    });
+    expect(typeof res.body.lat).toBe("number");
+    expect(typeof res.body.lng).toBe("number");
+    expect(typeof res.body.accuracyM).toBe("number");
+    expect(res.body.createdAt).toBe(res.body.receivedAt);
+    const received = new Date(res.body.receivedAt).getTime();
+    expect(received).toBeGreaterThanOrEqual(before - 1000);
+    expect(received).toBeLessThanOrEqual(after + 1000);
+
+    const auditRow = await prisma.auditLog.findFirstOrThrow({
+      where: { action: "visit.created", entityId: res.body.id },
+    });
+    expect(auditRow.actorId).toBe(exec1Id);
+    expect(auditRow.entityType).toBe("visit");
+    expect(auditRow.meta).toEqual({ placeName: "Site A", customerId: null });
+  });
+
+  it("links an existing customer and stores empty optional fields as null", async () => {
+    const res = await createVisit(exec1Cookie, {
+      customerId: baseCustomerId,
+      accuracyM: "",
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.customerId).toBe(baseCustomerId);
+    expect(res.body.accuracyM).toBeNull();
+  });
+
+  it("rejects unknown customers and invalid bodies with 400", async () => {
+    const unknown = await createVisit(exec1Cookie, {
+      customerId: "01J00000000000000000000000",
+    });
+    expect(unknown.status).toBe(400);
+    expect(unknown.body.error.code).toBe("VALIDATION_ERROR");
+    expect(unknown.body.error.details.customerId).toBe("Unknown customer");
+
+    const badDate = await createVisit(exec1Cookie, { checkedInAt: "not-a-date" });
+    expect(badDate.status).toBe(400);
+    expect(badDate.body.error.details.checkedInAt).toBeTruthy();
+
+    const dateOnly = await createVisit(exec1Cookie, { checkedInAt: "2026-12-01" });
+    expect(dateOnly.status).toBe(400);
+    expect(dateOnly.body.error.details.checkedInAt).toBeTruthy();
+
+    const badLat = await createVisit(exec1Cookie, { lat: "91" });
+    expect(badLat.status).toBe(400);
+    expect(badLat.body.error.details.lat).toBeTruthy();
+
+    const tooManyDecimals = await createVisit(exec1Cookie, { lat: "28.12345678" });
+    expect(tooManyDecimals.status).toBe(400);
+    expect(tooManyDecimals.body.error.details.lat).toBeTruthy();
+
+    const badAccuracy = await createVisit(exec1Cookie, { accuracyM: "-1" });
+    expect(badAccuracy.status).toBe(400);
+    expect(badAccuracy.body.error.details.accuracyM).toBeTruthy();
+
+    const missingPlace = await createVisit(exec1Cookie, { placeName: "   " });
+    expect(missingPlace.status).toBe(400);
+    expect(missingPlace.body.error.details.placeName).toBeTruthy();
+
+    const unknownField = await createVisit(exec1Cookie, { extra: "nope" });
+    expect(unknownField.status).toBe(400);
+    expect(unknownField.body.error.details.extra).toBe("Unknown field");
+  });
+
+  it("replays an idempotent check-in without creating a duplicate or second audit row", async () => {
+    const key = "visit-create-idem-1";
+    const body = visitBody({ placeName: "Idempotent Site" });
+    const first = await withCookie(request(app).post(`${API}/visits`), exec1Cookie)
+      .set("Idempotency-Key", key)
+      .send(body);
+    const second = await withCookie(request(app).post(`${API}/visits`), exec1Cookie)
+      .set("Idempotency-Key", key)
+      .send(body);
+
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(201);
+    expect(second.body.id).toBe(first.body.id);
+    expect(second.body.receivedAt).toBe(first.body.receivedAt);
+
+    expect(await prisma.visit.count({ where: { id: first.body.id } })).toBe(1);
+    expect(
+      await prisma.auditLog.count({
+        where: { action: "visit.created", entityId: first.body.id },
+      }),
+    ).toBe(1);
+  });
+});
+
+describe("GET /api/v1/visits (list)", () => {
+  it("scopes execs to their own visits and lets visits.view_all see all", async () => {
+    const customerId = await createCustomerDirect(exec1Id, "Scope Customer");
+    const v1 = await createVisit(exec1Cookie, { customerId, placeName: "Exec1 Site" });
+    const v2 = await createVisit(exec2Cookie, { customerId, placeName: "Exec2 Site" });
+    const v3 = await createVisit(managerCookie, { customerId, placeName: "Manager Site" });
+    expect([v1.status, v2.status, v3.status]).toEqual([201, 201, 201]);
+
+    const exec1List = await withCookie(
+      request(app).get(`${API}/visits?customerId=${customerId}`),
+      exec1Cookie,
+    );
+    expect(exec1List.status).toBe(200);
+    expect(exec1List.body.items.map((v: { id: string }) => v.id)).toEqual([v1.body.id]);
+    expect(exec1List.body.nextCursor).toBeNull();
+
+    const allExec1 = await withCookie(request(app).get(`${API}/visits`), exec1Cookie);
+    expect(allExec1.status).toBe(200);
+    for (const item of allExec1.body.items) {
+      expect(item.exec.id).toBe(exec1Id);
+    }
+    expect(allExec1.body.items.map((v: { id: string }) => v.id)).toContain(v1.body.id);
+    expect(allExec1.body.items.map((v: { id: string }) => v.id)).not.toContain(v2.body.id);
+
+    const managerList = await withCookie(
+      request(app).get(`${API}/visits?customerId=${customerId}`),
+      managerCookie,
+    );
+    expect(managerList.status).toBe(200);
+    expect(new Set(managerList.body.items.map((v: { id: string }) => v.id))).toEqual(
+      new Set([v1.body.id, v2.body.id, v3.body.id]),
+    );
+
+    const item = exec1List.body.items[0];
+    expect(Object.keys(item).sort()).toEqual(LIST_ITEM_KEYS);
+    expect(item).toMatchObject({
+      id: v1.body.id,
+      exec: { id: exec1Id, name: exec1Name },
+      customerId,
+      placeName: "Exec1 Site",
+      photoCount: 0,
+      syncState: null,
+    });
+    expect(typeof item.lat).toBe("number");
+    expect(typeof item.lng).toBe("number");
+    expect("photos" in item).toBe(false);
+
+    const otherExec = await withCookie(
+      request(app).get(`${API}/visits?execId=${exec2Id}`),
+      exec1Cookie,
+    );
+    expect(otherExec.status).toBe(403);
+    expect(otherExec.body.error.code).toBe("FORBIDDEN");
+
+    const ownExecFilter = await withCookie(
+      request(app).get(`${API}/visits?execId=${exec1Id}&customerId=${customerId}`),
+      exec1Cookie,
+    );
+    expect(ownExecFilter.status).toBe(200);
+    expect(ownExecFilter.body.items.map((v: { id: string }) => v.id)).toEqual([v1.body.id]);
+
+    const managerExecFilter = await withCookie(
+      request(app).get(`${API}/visits?execId=${exec2Id}&customerId=${customerId}`),
+      managerCookie,
+    );
+    expect(managerExecFilter.status).toBe(200);
+    expect(managerExecFilter.body.items.map((v: { id: string }) => v.id)).toEqual([v2.body.id]);
+  });
+
+  it("filters by customerId and UTC from/to dates and validates query params", async () => {
+    const customerId = await createCustomerDirect(exec1Id, "Date Filter Customer");
+    const va = await createVisit(exec2Cookie, {
+      customerId,
+      placeName: "Before",
+      checkedInAt: "2024-03-10T23:30:00.000Z",
+    });
+    const vb = await createVisit(exec2Cookie, {
+      customerId,
+      placeName: "Start",
+      checkedInAt: "2024-03-11T00:00:00.000Z",
+    });
+    const vc = await createVisit(exec2Cookie, {
+      customerId,
+      placeName: "Inside",
+      checkedInAt: "2024-03-11T12:00:00.000Z",
+    });
+    const vd = await createVisit(exec2Cookie, {
+      customerId,
+      placeName: "After",
+      checkedInAt: "2024-03-12T00:00:00.000Z",
+    });
+    expect([va.status, vb.status, vc.status, vd.status]).toEqual([201, 201, 201, 201]);
+
+    const filtered = await withCookie(
+      request(app).get(
+        `${API}/visits?customerId=${customerId}&from=2024-03-11&to=2024-03-11`,
+      ),
+      exec2Cookie,
+    );
+    expect(filtered.status).toBe(200);
+    expect(filtered.body.items.map((v: { id: string }) => v.id)).toEqual([
+      vc.body.id,
+      vb.body.id,
+    ]);
+
+    const invalidFrom = await withCookie(
+      request(app).get(`${API}/visits?customerId=${customerId}&from=2024-02-30`),
+      exec2Cookie,
+    );
+    expect(invalidFrom.status).toBe(400);
+    expect(invalidFrom.body.error.details.from).toBeTruthy();
+
+    const invalidTo = await withCookie(
+      request(app).get(`${API}/visits?customerId=${customerId}&to=2024-13-01`),
+      exec2Cookie,
+    );
+    expect(invalidTo.status).toBe(400);
+    expect(invalidTo.body.error.details.to).toBeTruthy();
+
+    const unknownQuery = await withCookie(
+      request(app).get(`${API}/visits?foo=bar`),
+      exec2Cookie,
+    );
+    expect(unknownQuery.status).toBe(400);
+    expect(unknownQuery.body.error.details.foo).toBe("Unknown field");
+
+    const badCursor = await withCookie(
+      request(app).get(`${API}/visits?cursor=%%%not-base64`),
+      exec2Cookie,
+    );
+    expect(badCursor.status).toBe(400);
+    expect(badCursor.body.error.details.cursor).toBeTruthy();
+
+    const badLimit = await withCookie(
+      request(app).get(`${API}/visits?limit=0`),
+      exec2Cookie,
+    );
+    expect(badLimit.status).toBe(400);
+    expect(badLimit.body.error.details.limit).toBeTruthy();
+  });
+
+  it("paginates newest-first by checkedInAt with an opaque cursor", async () => {
+    const customerId = await createCustomerDirect(exec1Id, "Cursor Customer");
+    const v1 = await createVisit(exec2Cookie, {
+      customerId,
+      checkedInAt: "2024-04-01T10:00:00.000Z",
+    });
+    const v2 = await createVisit(exec2Cookie, {
+      customerId,
+      checkedInAt: "2024-04-01T11:00:00.000Z",
+    });
+    const v3 = await createVisit(exec2Cookie, {
+      customerId,
+      checkedInAt: "2024-04-01T12:00:00.000Z",
+    });
+    expect([v1.status, v2.status, v3.status]).toEqual([201, 201, 201]);
+
+    const page1 = await withCookie(
+      request(app).get(`${API}/visits?customerId=${customerId}&limit=2`),
+      exec2Cookie,
+    );
+    expect(page1.status).toBe(200);
+    expect(page1.body.items.map((v: { id: string }) => v.id)).toEqual([
+      v3.body.id,
+      v2.body.id,
+    ]);
+    expect(typeof page1.body.nextCursor).toBe("string");
+    expect(page1.body.nextCursor.length).toBeGreaterThan(0);
+
+    const page2 = await withCookie(
+      request(app).get(
+        `${API}/visits?customerId=${customerId}&limit=2&cursor=${encodeURIComponent(
+          page1.body.nextCursor,
+        )}`,
+      ),
+      exec2Cookie,
+    );
+    expect(page2.status).toBe(200);
+    expect(page2.body.items.map((v: { id: string }) => v.id)).toEqual([v1.body.id]);
+    expect(page2.body.nextCursor).toBeNull();
+  });
+});
+
+describe("GET and PATCH /api/v1/visits/:id", () => {
+  it("returns detail to the owner and visits.view_all; 404 to other execs", async () => {
+    const created = await createVisit(exec1Cookie, { placeName: "Detail Site" });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+
+    const owner = await withCookie(request(app).get(`${API}/visits/${id}`), exec1Cookie);
+    expect(owner.status).toBe(200);
+    expect(Object.keys(owner.body).sort()).toEqual(VISIT_KEYS);
+    expect(owner.body.id).toBe(id);
+    expect(owner.body.photos).toEqual([]);
+
+    const manager = await withCookie(request(app).get(`${API}/visits/${id}`), managerCookie);
+    expect(manager.status).toBe(200);
+    expect(manager.body.id).toBe(id);
+
+    const other = await withCookie(request(app).get(`${API}/visits/${id}`), exec2Cookie);
+    expect(other.status).toBe(404);
+    expect(other.body.error.code).toBe("NOT_FOUND");
+
+    const missing = await withCookie(
+      request(app).get(`${API}/visits/01J00000000000000000000000`),
+      exec1Cookie,
+    );
+    expect(missing.status).toBe(404);
+  });
+
+  it("lets only the owner check out and edit notes; clears notes and audits changes", async () => {
+    const created = await createVisit(exec1Cookie, {
+      placeName: "Patch Site",
+      notes: "Initial note",
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+
+    const patched = await withCookie(
+      request(app).patch(`${API}/visits/${id}`),
+      exec1Cookie,
+    ).send({
+      checkedOutAt: "2026-12-01T11:00:00.000Z",
+      notes: "Done",
+    });
+    expect(patched.status).toBe(200);
+    expect(patched.body.checkedOutAt).toBe("2026-12-01T11:00:00.000Z");
+    expect(patched.body.notes).toBe("Done");
+    expect(Object.keys(patched.body).sort()).toEqual(VISIT_KEYS);
+
+    const audit1 = await prisma.auditLog.findMany({
+      where: { action: "visit.updated", entityId: id },
+      orderBy: { createdAt: "asc" },
+    });
+    expect(audit1).toHaveLength(1);
+    expect(audit1[0]!.actorId).toBe(exec1Id);
+    expect(audit1[0]!.meta).toEqual({ fields: ["checkedOutAt", "notes"] });
+
+    const cleared = await withCookie(
+      request(app).patch(`${API}/visits/${id}`),
+      exec1Cookie,
+    ).send({ notes: "" });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.notes).toBeNull();
+    expect(cleared.body.checkedOutAt).toBe("2026-12-01T11:00:00.000Z");
+
+    const audit2 = await prisma.auditLog.findMany({
+      where: { action: "visit.updated", entityId: id },
+      orderBy: { createdAt: "asc" },
+    });
+    expect(audit2).toHaveLength(2);
+    expect(audit2[1]!.meta).toEqual({ fields: ["notes"] });
+
+    const noop = await withCookie(
+      request(app).patch(`${API}/visits/${id}`),
+      exec1Cookie,
+    ).send({});
+    expect(noop.status).toBe(200);
+    expect(
+      await prisma.auditLog.count({ where: { action: "visit.updated", entityId: id } }),
+    ).toBe(2);
+
+    const otherExec = await withCookie(
+      request(app).patch(`${API}/visits/${id}`),
+      exec2Cookie,
+    ).send({ notes: "Hijack" });
+    expect(otherExec.status).toBe(404);
+
+    const manager = await withCookie(
+      request(app).patch(`${API}/visits/${id}`),
+      managerCookie,
+    ).send({ notes: "Manager edit" });
+    expect(manager.status).toBe(404);
+
+    const unknown = await withCookie(
+      request(app).patch(`${API}/visits/${id}`),
+      exec1Cookie,
+    ).send({ extra: 1 });
+    expect(unknown.status).toBe(400);
+    expect(unknown.body.error.details.extra).toBe("Unknown field");
+
+    const badDate = await withCookie(
+      request(app).patch(`${API}/visits/${id}`),
+      exec1Cookie,
+    ).send({ checkedOutAt: "nope" });
+    expect(badDate.status).toBe(400);
+    expect(badDate.body.error.details.checkedOutAt).toBeTruthy();
+  });
+});
+
+describe("POST /api/v1/visits/:id/photos and file serving", () => {
+  it("uploads a JPEG, stores it under visits/<execId>/<yyyy-mm>/<uuid>.jpg, audits and lists it", async () => {
+    const customerId = await createCustomerDirect(exec1Id, "Photo Customer");
+    const visit = await createVisit(exec1Cookie, {
+      customerId,
+      placeName: "Photo Site",
+    });
+    expect(visit.status).toBe(201);
+    const visitId = visit.body.id as string;
+
+    const res = await uploadPhoto(exec1Cookie, visitId);
+    expect(res.status).toBe(201);
+    expect(Object.keys(res.body).sort()).toEqual(PHOTO_KEYS);
+    expect(res.body).toMatchObject({
+      takenAtDevice: "2026-12-01T10:05:00.000Z",
+      lat: 28.4089123,
+      lng: 77.3177894,
+      accuracyM: 5.5,
+      deviceId: "device-1",
+      width: 1280,
+      height: 720,
+      bytes: JPEG_BUFFER.length,
+      sha256: crypto.createHash("sha256").update(JPEG_BUFFER).digest("hex"),
+      fileUrl: `/api/v1/visits/photos/${res.body.id}/file`,
+    });
+    expect(new Date(res.body.receivedAt).toISOString()).toBe(res.body.receivedAt);
+
+    const row = await prisma.visitPhoto.findUniqueOrThrow({ where: { id: res.body.id } });
+    expect(row.visitId).toBe(visitId);
+    expect(row.execId).toBe(exec1Id);
+    expect(row.storageKey).toMatch(
+      new RegExp(
+        `^visits/${exec1Id}/${res.body.receivedAt.slice(0, 7)}/[0-9a-f-]{36}\\.jpg$`,
+      ),
+    );
+    expect(row.bytes).toBe(JPEG_BUFFER.length);
+    expect(row.sha256).toBe(res.body.sha256);
+
+    const stored = await fs.readFile(path.join(config.STORAGE_DIR, row.storageKey));
+    expect(stored.equals(JPEG_BUFFER)).toBe(true);
+
+    const auditRow = await prisma.auditLog.findFirstOrThrow({
+      where: { action: "visit.photo_uploaded", entityId: res.body.id },
+    });
+    expect(auditRow.actorId).toBe(exec1Id);
+    expect(auditRow.entityType).toBe("visit_photo");
+    expect(auditRow.meta).toEqual({ visitId, bytes: JPEG_BUFFER.length });
+
+    const detail = await withCookie(
+      request(app).get(`${API}/visits/${visitId}`),
+      exec1Cookie,
+    );
+    expect(detail.status).toBe(200);
+    expect(detail.body.photos).toHaveLength(1);
+    expect(detail.body.photos[0]).toEqual(res.body);
+
+    const list = await withCookie(
+      request(app).get(`${API}/visits?customerId=${customerId}`),
+      exec1Cookie,
+    );
+    expect(list.status).toBe(200);
+    expect(list.body.items).toHaveLength(1);
+    expect(list.body.items[0].photoCount).toBe(1);
+
+    // Empty optional accuracyM becomes null.
+    const second = await uploadPhoto(exec1Cookie, visitId, {
+      fields: photoFields({ accuracyM: "", takenAtDevice: "2026-12-01T10:06:00.000Z" }),
+    });
+    expect(second.status).toBe(201);
+    expect(second.body.accuracyM).toBeNull();
+  });
+
+  it("serves the private JPEG to the owner and visits.view_all only", async () => {
+    const visit = await createVisit(exec1Cookie, { placeName: "File Site" });
+    expect(visit.status).toBe(201);
+    const upload = await uploadPhoto(exec1Cookie, visit.body.id as string);
+    expect(upload.status).toBe(201);
+    const url = upload.body.fileUrl as string;
+
+    const ownerFile = await binaryGet(url, exec1Cookie);
+    expect(ownerFile.status).toBe(200);
+    expect(ownerFile.headers["content-type"]).toContain("image/jpeg");
+    expect(ownerFile.headers["cache-control"]).toBe("private, max-age=3600");
+    expect(ownerFile.headers["x-content-type-options"]).toBe("nosniff");
+    expect(Buffer.isBuffer(ownerFile.body)).toBe(true);
+    expect((ownerFile.body as Buffer).equals(JPEG_BUFFER)).toBe(true);
+
+    const managerFile = await binaryGet(url, managerCookie);
+    expect(managerFile.status).toBe(200);
+    expect((managerFile.body as Buffer).equals(JPEG_BUFFER)).toBe(true);
+
+    const otherFile = await withCookie(request(app).get(url), exec2Cookie);
+    expect(otherFile.status).toBe(404);
+    expect(otherFile.body.error.code).toBe("NOT_FOUND");
+
+    const missingFile = await withCookie(
+      request(app).get(`${API}/visits/photos/01J00000000000000000000000/file`),
+      exec1Cookie,
+    );
+    expect(missingFile.status).toBe(404);
+  });
+
+  it("replays an idempotent photo upload without creating a second row", async () => {
+    const visit = await createVisit(exec1Cookie, { placeName: "Photo Idem Site" });
+    expect(visit.status).toBe(201);
+    const visitId = visit.body.id as string;
+    const key = "photo-idem-1";
+
+    const first = await uploadPhoto(exec1Cookie, visitId, { idemKey: key });
+    const second = await uploadPhoto(exec1Cookie, visitId, { idemKey: key });
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(201);
+    expect(second.body.id).toBe(first.body.id);
+    expect(second.body.fileUrl).toBe(first.body.fileUrl);
+
+    expect(await prisma.visitPhoto.count({ where: { visitId } })).toBe(1);
+    expect(
+      await prisma.auditLog.count({
+        where: { action: "visit.photo_uploaded", entityId: first.body.id },
+      }),
+    ).toBe(1);
+  });
+
+  it("rejects non-JPEG, oversized, incomplete and invalid-field uploads", async () => {
+    const visit = await createVisit(exec1Cookie, { placeName: "Bad Photo Site" });
+    expect(visit.status).toBe(201);
+    const visitId = visit.body.id as string;
+
+    const notJpeg = await uploadPhoto(exec1Cookie, visitId, {
+      buffer: Buffer.from("hello world"),
+      fields: photoFields(),
+    });
+    expect(notJpeg.status).toBe(400);
+    expect(notJpeg.body.error.code).toBe("VALIDATION_ERROR");
+    expect(notJpeg.body.error.details.file).toBe("Only JPEG images are allowed");
+
+    const missingFile = await uploadPhoto(exec1Cookie, visitId, { omitFile: true });
+    expect(missingFile.status).toBe(400);
+    expect(missingFile.body.error.code).toBe("VALIDATION_ERROR");
+    expect(missingFile.body.error.details.file).toBeTruthy();
+
+    const big = Buffer.alloc(2 * 1024 * 1024 + 1, 0x41);
+    big[0] = 0xff;
+    big[1] = 0xd8;
+    big[2] = 0xff;
+    const oversized = await uploadPhoto(exec1Cookie, visitId, { buffer: big });
+    expect(oversized.status).toBe(413);
+    expect(oversized.body.error.code).toBe("PAYLOAD_TOO_LARGE");
+
+    const badLat = await uploadPhoto(exec1Cookie, visitId, {
+      fields: photoFields({ lat: "91" }),
+    });
+    expect(badLat.status).toBe(400);
+    expect(badLat.body.error.details.lat).toBeTruthy();
+
+    const noDeviceFields = photoFields();
+    delete noDeviceFields.deviceId;
+    const missingDevice = await uploadPhoto(exec1Cookie, visitId, {
+      fields: noDeviceFields,
+    });
+    expect(missingDevice.status).toBe(400);
+    expect(missingDevice.body.error.details.deviceId).toBeTruthy();
+
+    const badWidth = await uploadPhoto(exec1Cookie, visitId, {
+      fields: photoFields({ width: "abc" }),
+    });
+    expect(badWidth.status).toBe(400);
+    expect(badWidth.body.error.details.width).toBeTruthy();
+
+    const badDate = await uploadPhoto(exec1Cookie, visitId, {
+      fields: photoFields({ takenAtDevice: "2026-12-01" }),
+    });
+    expect(badDate.status).toBe(400);
+    expect(badDate.body.error.details.takenAtDevice).toBeTruthy();
+
+    const unknownField = await uploadPhoto(exec1Cookie, visitId, {
+      fields: photoFields({ extra: "x" }),
+    });
+    expect(unknownField.status).toBe(400);
+    expect(unknownField.body.error.details.extra).toBe("Unknown field");
+
+    expect(await prisma.visitPhoto.count({ where: { visitId } })).toBe(0);
+  });
+
+  it("allows only the visit owner to upload photos", async () => {
+    const otherVisit = await createVisit(exec2Cookie, { placeName: "Other Exec Site" });
+    expect(otherVisit.status).toBe(201);
+
+    const byOtherExec = await uploadPhoto(exec1Cookie, otherVisit.body.id as string);
+    expect(byOtherExec.status).toBe(404);
+    expect(byOtherExec.body.error.code).toBe("NOT_FOUND");
+
+    const byManager = await uploadPhoto(managerCookie, otherVisit.body.id as string);
+    expect(byManager.status).toBe(404);
+    expect(byManager.body.error.code).toBe("NOT_FOUND");
+
+    const missingVisit = await uploadPhoto(
+      exec1Cookie,
+      "01J00000000000000000000000",
+    );
+    expect(missingVisit.status).toBe(404);
+  });
+});

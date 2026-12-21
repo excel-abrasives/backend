@@ -5,19 +5,21 @@ import { Prisma, type Customer, type DispatchRule, type Proforma } from "@prisma
 import { config } from "../config.js";
 import { prisma } from "../db.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
-import { conflict, forbidden, notFound, validationError } from "../lib/errors.js";
+import { businessRule, conflict, forbidden, notFound, validationError } from "../lib/errors.js";
 import { param } from "../lib/http.js";
 import { formatMoney, validateDecimalInput, type DecimalInputOptions } from "../lib/money.js";
 import { newId } from "../lib/ulid.js";
-import { authenticate, canViewAllProformas } from "../middleware/auth.js";
+import { authenticate, canViewAllProformas, requirePermission } from "../middleware/auth.js";
 import { withIdempotency } from "../middleware/idempotency.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
 import { audit } from "../services/audit.js";
 import { sendProformaEmail, type ProformaEmailAttachment } from "../services/email.js";
 import { allocatePiNo } from "../services/numbering.js";
+import { createNotifications } from "../services/notifications.js";
 import { generateProformaPdf } from "../services/pdf.js";
 import {
   buildRevisionSnapshot,
+  computePaid,
   computeTotals,
   itemsDiffer,
   proformaDetailInclude,
@@ -128,6 +130,17 @@ const shareSchema = z
     channel: z.enum(["WHATSAPP", "EMAIL"]),
     recipient: z.string().trim().min(1).max(190),
     shareSheet: z.boolean().optional(),
+  })
+  .strict();
+
+const isoDatetime = z.iso.datetime({ offset: true }).transform((value) => new Date(value));
+
+const dispatchSchema = z
+  .object({
+    dispatchedAt: isoDatetime,
+    dispatchRef: z.string().trim().min(1).max(120),
+    transport: optionalNullableText(120),
+    notes: optionalNullableText(),
   })
   .strict();
 
@@ -918,6 +931,86 @@ export function createProformasRouter(): Router {
       next(err);
     }
   });
+
+  // ------------------------------------------------------------------ dispatch
+  router.post(
+    "/:id/dispatch",
+    requirePermission("dispatch.mark"),
+    validateBody(dispatchSchema),
+    async (req, res, next) => {
+      try {
+        const id = param(req, "id");
+        const body = req.body as z.infer<typeof dispatchSchema>;
+        const auth = req.auth!;
+
+        await prisma.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT id FROM proformas WHERE id = ${id} FOR UPDATE`;
+          const target = await loadDetail(tx, req, id);
+          if (target.status !== "ISSUED") {
+            throw conflict("Only issued proformas can be dispatched");
+          }
+          if (target.dispatch !== null) {
+            throw conflict("Proforma has already been dispatched");
+          }
+
+          const paid = computePaid(target, target.payments);
+          if (target.dispatchRule !== "CREDIT" && !paid.gateMet) {
+            throw businessRule(`Dispatch blocked: ${paid.gateReason}`, {
+              gateReason: paid.gateReason,
+            });
+          }
+
+          await tx.dispatchEntry.create({
+            data: {
+              id: newId(),
+              proformaId: target.id,
+              dispatchedAt: body.dispatchedAt,
+              dispatchRef: body.dispatchRef,
+              transport: body.transport ?? null,
+              notes: body.notes ?? null,
+              markedBy: auth.user.id,
+            },
+          });
+
+          await audit(
+            {
+              ...auditBase(req),
+              action: "dispatch.marked",
+              entityType: "proforma",
+              entityId: target.id,
+              meta: {
+                piNo: target.piNo,
+                dispatchRef: body.dispatchRef,
+                dispatchedAt: body.dispatchedAt.toISOString(),
+              },
+            },
+            tx,
+          );
+
+          const managers = await tx.user.findMany({
+            where: { isActive: true, role: { in: ["MANAGER", "ADMIN"] } },
+            select: { id: true },
+          });
+          await createNotifications(
+            tx,
+            [target.createdBy, ...managers.map((manager) => manager.id)],
+            {
+              type: "pi.dispatched",
+              title: "Proforma dispatched",
+              body: `${target.piNo ?? ""} dispatched — Ref: ${body.dispatchRef}`,
+              entityType: "proforma",
+              entityId: target.id,
+            },
+          );
+        });
+
+        const row = await loadDetail(prisma, req, id);
+        res.status(200).json(serializeProformaDetail(row));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   // ------------------------------------------------------------------ detail
   router.get("/:id", async (req, res, next) => {
