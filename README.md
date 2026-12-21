@@ -2,11 +2,11 @@
 
 Express 5 + TypeScript + Prisma + MySQL 8. The **single API and data owner** for the whole product: every table lives here, every rule (PI numbering, totals, payments/approvals, dispatch gate, ledger, visits, audit) is enforced here.
 
-**Status:** M0 hardening + **M1 complete** — public-site API (`/api/v1/public/*`, enquiry intake) **and** admin API: catalogue CRUD (products + variants/spec sub-resources, categories, industries, pages, redirects), image uploads + `/media/<key>` serving via a swappable storage service (`src/services/storage.ts`, local-disk adapter), sales-side `GET /products`, admin enquiries list/detail/status, settings GET/PATCH, users manage (temp passwords, last-admin/self guards, session revocation), audit logging and permissions. Next: M2 sales endpoints (customers, proformas, payments), SPA static serving + `/pay`.
+**Status:** **M0–M4 complete** — full API implemented and hardened: public-site API (`/api/v1/public/*`, enquiry intake, `/public/pay/<token>` + PI data for client-rendered PDFs), admin API (catalogue, uploads + `/media/<key>`, enquiries, settings, users), sales API (customers, proformas draft/issue/revise/cancel, shares, payments approve/reject, dispatch gate, ledger, visits + photos, notifications/FCM, dashboard, audit-log, CSV exports, cron), SPA static serving + `/pay/<token>`, and M4 production hardening (security review fixes, smoke scripts, backup/restore, audit gate in CI). Tests: 28 files / 322 tests. Next: Android app (separate repo), then Hostinger deploy + live smoke.
 
 ## Scope in one line
 
-`/api/v1/*` for the web portal, public site and Android app; serves the built web portal (`/` + `/pay/<token>` SPA routes) and public `/media/*`; generates PI PDFs and UPI QR codes; stores uploads on Hostinger disk (`storage/`); sends email (Resend) and push (FCM); exposes `POST /api/v1/cron/*` for scheduled work.
+`/api/v1/*` for the web portal, public site and Android app; serves the built web portal (`/` + `/pay/<token>` SPA routes) and public `/media/*`; generates UPI QR codes (PI PDFs are rendered on the client device — D-45); stores uploads on Hostinger disk (`storage/`); sends email (Resend) and push (FCM); exposes `POST /api/v1/cron/*` for scheduled work.
 
 ## Read first
 
@@ -36,7 +36,16 @@ npx tsc --noEmit && npm run lint && npm test && npm run build
 
 Seed modes: `npm run prisma:seed` is create-missing-only (settings keys inserted if absent, catalogue imported only when `products` is empty, ADMIN created if missing). Re-run with `npm run prisma:seed -- --force` to overwrite settings, re-import the catalogue and reset the ADMIN password/flags.
 
-Production hardening in place: pino request-log redaction (cookie/authorization/proxy-authorization/x-cron-secret/set-cookie), contract-shaped rate limits (portal/app login per IP + per account, refresh, global `/api/v1` baseline; in-memory store), atomic refresh-token rotation with reuse-chain revocation, 72-byte password cap, `SESSION_SECRET` HMAC token hashing, CSRF tightening, Prisma/body-parser error mapping (incl. `413 PAYLOAD_TOO_LARGE`), `TRUST_PROXY` config, graceful shutdown + HTTP timeouts, and a test-DB safety guard. `.env.local` / `.env` are gitignored; never commit real secrets.
+Production hardening in place (M0–M4): pino request-log redaction (cookie/authorization/proxy-authorization/x-cron-secret/set-cookie) + share-token URL masking, contract-shaped rate limits (portal/app login per IP + per account, refresh, global `/api/v1` baseline, public pay/claims/enquiries, uploads per user incl. visit photos, change-password, cron; in-memory store), atomic refresh-token rotation with reuse-chain revocation, 72-byte password cap, `SESSION_SECRET` HMAC token hashing, CSRF tightening, Prisma/body-parser error mapping (incl. `413 PAYLOAD_TOO_LARGE`, `P2000`/`P2020` → 400), free-text length caps, proforma state-transition row locks, CSV formula-injection neutralisation, `TRUST_PROXY` config (with `true` rejected in production), Helmet CSP allowing Turnstile (`challenges.cloudflare.com`) while keeping `script-src` free of `unsafe-inline`, `Cache-Control: no-store` by default on `/api/v1`, graceful shutdown + HTTP timeouts, and a test-DB safety guard. `.env.local` / `.env` are gitignored; never commit real secrets.
+
+Production scripts:
+```bash
+npm run smoke                 # full API smoke against a running local/staging server (needs SMOKE_ALLOW_DB_CLEANUP=1 + SMOKE_ADMIN_EMAIL/PASSWORD)
+npm run smoke:deploy -- https://sales.excelabrasive.com   # read-only deploy smoke (health, public API, headers, CSP, 404s, SPA fallback)
+npm run db:backup             # mysqldump → gzip into BACKUP_DIR (outside repo/web root), prunes RETENTION_DAYS (default 14)
+npm run db:restore -- <dump.sql.gz> <TARGET_DATABASE_URL> # restores into a *_test / *_restore DB unless --force
+```
+See [`../docs/handover.md`](../docs/handover.md) for the deploy, cron, backup/restore and incident runbook.
 
 Migrations: Prisma writes `utf8mb4_unicode_ci` into generated migrations — replace the `COLLATE` clause with `utf8mb4_0900_ai_ci` before applying (the initial migration is already corrected). `npm run dev` forces `NODE_ENV=development` (the shell exports `NODE_ENV=production`).
 
