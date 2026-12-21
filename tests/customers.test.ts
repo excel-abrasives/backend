@@ -1,0 +1,980 @@
+import { beforeAll, afterAll, describe, expect, it } from "vitest";
+import request from "supertest";
+import type { Express } from "express";
+import { Prisma } from "@prisma/client";
+import { createApp } from "../src/app.js";
+import { prisma } from "../src/db.js";
+import { newId } from "../src/lib/ulid.js";
+import { hashPassword } from "../src/services/auth.js";
+import { resetDb } from "./db.js";
+
+const ORIGIN = "http://localhost:5173";
+const ADMIN_EMAIL = "customers-admin@test.local";
+const ADMIN_PASSWORD = "CustomersAdminPass123!";
+const EXEC1_EMAIL = "customers-exec1@test.local";
+const EXEC1_PASSWORD = "CustomersExec1Pass123!";
+const EXEC2_EMAIL = "customers-exec2@test.local";
+const EXEC2_PASSWORD = "CustomersExec2Pass123!";
+const MANAGER_EMAIL = "customers-manager@test.local";
+const MANAGER_PASSWORD = "CustomersManagerPass123!";
+
+let app: Express;
+let adminId: string;
+let exec1Id: string;
+let exec2Id: string;
+let adminCookie: string;
+let exec1Cookie: string;
+let exec2Cookie: string;
+let managerCookie: string;
+
+function extractCookie(res: request.Response, name: string): string | undefined {
+  const raw = res.headers["set-cookie"];
+  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  for (const c of cookies) {
+    if (c.startsWith(`${name}=`)) return c.split(";")[0];
+  }
+  return undefined;
+}
+
+async function login(email: string, password: string): Promise<string> {
+  const res = await request(app)
+    .post("/api/v1/auth/login")
+    .set("X-Requested-With", "fetch")
+    .set("Origin", ORIGIN)
+    .send({ email, password });
+  expect(res.status).toBe(200);
+  return extractCookie(res, "ea_session")!;
+}
+
+function withCookie(req: request.Test, cookie: string): request.Test {
+  return req
+    .set("Cookie", cookie)
+    .set("X-Requested-With", "fetch")
+    .set("Origin", ORIGIN);
+}
+
+async function createUserDirect(input: {
+  email: string;
+  password: string;
+  role: "ADMIN" | "MANAGER" | "SALES_EXEC";
+  permissions?: string[];
+}): Promise<string> {
+  const id = newId();
+  await prisma.user.create({
+    data: {
+      id,
+      name: `User ${input.email}`,
+      email: input.email,
+      phone: null,
+      passwordHash: await hashPassword(input.password),
+      role: input.role,
+      permissions: input.permissions ?? [],
+      isActive: true,
+      mustChangePassword: false,
+    },
+  });
+  return id;
+}
+
+function customerBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    name: "Acme Tools",
+    contactPerson: "Ravi Kumar",
+    mobile: "9876500001",
+    email: "sales@acme.test",
+    billingAddress: "12 Industrial Area, Faridabad",
+    gstin: "06ABCDE1234F1Z5",
+    stateCode: "06",
+    dispatchRule: "ADVANCE",
+    advancePctDefault: "50",
+    creditLimit: "12500.5",
+    creditDays: 15,
+    notes: "Priority customer",
+    ...overrides,
+  };
+}
+
+async function createCustomerAs(
+  cookie: string,
+  overrides: Record<string, unknown> = {},
+): Promise<request.Response> {
+  return withCookie(request(app).post("/api/v1/customers"), cookie).send(customerBody(overrides));
+}
+
+beforeAll(async () => {
+  app = createApp({ rateLimits: "off" });
+  await resetDb();
+
+  adminId = await createUserDirect({
+    email: ADMIN_EMAIL,
+    password: ADMIN_PASSWORD,
+    role: "ADMIN",
+  });
+  exec1Id = await createUserDirect({
+    email: EXEC1_EMAIL,
+    password: EXEC1_PASSWORD,
+    role: "SALES_EXEC",
+  });
+  exec2Id = await createUserDirect({
+    email: EXEC2_EMAIL,
+    password: EXEC2_PASSWORD,
+    role: "SALES_EXEC",
+  });
+  await createUserDirect({
+    email: MANAGER_EMAIL,
+    password: MANAGER_PASSWORD,
+    role: "MANAGER",
+    permissions: ["proformas.view_all"],
+  });
+
+  adminCookie = await login(ADMIN_EMAIL, ADMIN_PASSWORD);
+  exec1Cookie = await login(EXEC1_EMAIL, EXEC1_PASSWORD);
+  exec2Cookie = await login(EXEC2_EMAIL, EXEC2_PASSWORD);
+  managerCookie = await login(MANAGER_EMAIL, MANAGER_PASSWORD);
+});
+
+afterAll(async () => {
+  await prisma.$disconnect();
+});
+
+describe("POST /api/v1/customers", () => {
+  it("creates a customer with the full shape, normalises decimals, and audits customer.created", async () => {
+    const res = await createCustomerAs(exec1Cookie, {
+      name: "  Acme Tools  ",
+      mobile: " 9876500001 ",
+    });
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({
+      name: "Acme Tools",
+      mobile: "9876500001",
+      contactPerson: "Ravi Kumar",
+      email: "sales@acme.test",
+      billingAddress: "12 Industrial Area, Faridabad",
+      gstin: "06ABCDE1234F1Z5",
+      stateCode: "06",
+      dispatchRule: "ADVANCE",
+      advancePctDefault: "50.00",
+      creditLimit: "12500.50",
+      creditDays: 15,
+      notes: "Priority customer",
+      isActive: true,
+      createdBy: exec1Id,
+      duplicateWarning: false,
+      duplicates: [],
+    });
+    expect(Object.keys(res.body).sort()).toEqual(
+      [
+        "id",
+        "name",
+        "contactPerson",
+        "mobile",
+        "email",
+        "billingAddress",
+        "gstin",
+        "stateCode",
+        "dispatchRule",
+        "advancePctDefault",
+        "creditLimit",
+        "creditDays",
+        "notes",
+        "isActive",
+        "createdBy",
+        "createdAt",
+        "updatedAt",
+        "duplicateWarning",
+        "duplicates",
+      ].sort(),
+    );
+    expect(new Date(res.body.createdAt).toISOString()).toBe(res.body.createdAt);
+    expect(new Date(res.body.updatedAt).toISOString()).toBe(res.body.updatedAt);
+
+    const audits = await prisma.auditLog.findMany({
+      where: { action: "customer.created", entityId: res.body.id },
+    });
+    expect(audits).toHaveLength(1);
+    expect(audits[0]!.actorId).toBe(exec1Id);
+    expect(audits[0]!.entityType).toBe("customer");
+    expect(audits[0]!.actorRole).toBe("SALES_EXEC");
+    expect(audits[0]!.ip).toBeTruthy();
+  });
+
+  it("normalises empty optional strings to null and defaults dispatchRule to ADVANCE", async () => {
+    const res = await createCustomerAs(exec1Cookie, {
+      name: "Null Fields Co",
+      mobile: "9876500002",
+      contactPerson: "",
+      email: "",
+      gstin: "",
+      stateCode: "",
+      advancePctDefault: "",
+      creditLimit: "",
+      creditDays: "",
+      notes: "",
+      dispatchRule: undefined,
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.contactPerson).toBeNull();
+    expect(res.body.email).toBeNull();
+    expect(res.body.gstin).toBeNull();
+    expect(res.body.stateCode).toBeNull();
+    expect(res.body.advancePctDefault).toBeNull();
+    expect(res.body.creditLimit).toBeNull();
+    expect(res.body.creditDays).toBeNull();
+    expect(res.body.notes).toBeNull();
+    expect(res.body.dispatchRule).toBe("ADVANCE");
+  });
+
+  it("returns 400 VALIDATION_ERROR for unknown fields and invalid values", async () => {
+    const unknown = await createCustomerAs(exec1Cookie, {
+      name: "Unknown Field Co",
+      mobile: "9876500003",
+      createdBy: adminId,
+    });
+    expect(unknown.status).toBe(400);
+    expect(unknown.body.error.code).toBe("VALIDATION_ERROR");
+    expect(unknown.body.error.details.createdBy).toBe("Unknown field");
+
+    const zeroPct = await createCustomerAs(exec1Cookie, {
+      name: "Bad Pct Co",
+      mobile: "9876500004",
+      advancePctDefault: "0",
+    });
+    expect(zeroPct.status).toBe(400);
+    expect(zeroPct.body.error.details.advancePctDefault).toBeTruthy();
+
+    const highPct = await createCustomerAs(exec1Cookie, {
+      name: "Bad Pct Co 2",
+      mobile: "9876500005",
+      advancePctDefault: "100.01",
+    });
+    expect(highPct.status).toBe(400);
+    expect(highPct.body.error.details.advancePctDefault).toBeTruthy();
+
+    const scalePct = await createCustomerAs(exec1Cookie, {
+      name: "Bad Pct Co 3",
+      mobile: "9876500006",
+      advancePctDefault: "50.123",
+    });
+    expect(scalePct.status).toBe(400);
+    expect(scalePct.body.error.details.advancePctDefault).toBeTruthy();
+
+    const badEmail = await createCustomerAs(exec1Cookie, {
+      name: "Bad Email Co",
+      mobile: "9876500007",
+      email: "not-an-email",
+    });
+    expect(badEmail.status).toBe(400);
+    expect(badEmail.body.error.details.email).toBeTruthy();
+
+    const missingRequired = await createCustomerAs(exec1Cookie, {
+      name: "Missing Address Co",
+      mobile: "9876500008",
+      billingAddress: undefined,
+    });
+    expect(missingRequired.status).toBe(400);
+    expect(missingRequired.body.error.details.billingAddress).toBeTruthy();
+
+    const longKey = await withCookie(
+      request(app).post("/api/v1/customers").set("Idempotency-Key", "k".repeat(81)),
+      exec1Cookie,
+    ).send(customerBody({ name: "Long Key Co", mobile: "9876500009" }));
+    expect(longKey.status).toBe(400);
+    expect(longKey.body.error.details.idempotencyKey).toBeTruthy();
+  });
+
+  it("soft duplicate warning matches exact mobile or name without blocking", async () => {
+    const first = await createCustomerAs(exec1Cookie, {
+      name: "Alpha Traders",
+      mobile: "9111111111",
+    });
+    expect(first.status).toBe(201);
+
+    const byMobile = await createCustomerAs(exec2Cookie, {
+      name: "Beta Traders",
+      mobile: "9111111111",
+    });
+    expect(byMobile.status).toBe(201);
+    expect(byMobile.body.duplicateWarning).toBe(true);
+    expect(byMobile.body.duplicates).toEqual([
+      { id: first.body.id, name: "Alpha Traders", mobile: "9111111111" },
+    ]);
+
+    const byName = await createCustomerAs(exec2Cookie, {
+      name: "alpha traders",
+      mobile: "9222222222",
+    });
+    expect(byName.status).toBe(201);
+    expect(byName.body.duplicateWarning).toBe(true);
+    expect(byName.body.duplicates).toEqual(
+      expect.arrayContaining([
+        { id: first.body.id, name: "Alpha Traders", mobile: "9111111111" },
+      ]),
+    );
+  });
+
+  it("replays Idempotency-Key per user/endpoint: same id, one row, one audit; other user gets own row", async () => {
+    const key = "idem-customer-1";
+    const body = { name: "Idem Customer One", mobile: "9333333331" };
+
+    const first = await withCookie(
+      request(app).post("/api/v1/customers").set("Idempotency-Key", key),
+      exec1Cookie,
+    ).send(customerBody(body));
+    expect(first.status).toBe(201);
+
+    const second = await withCookie(
+      request(app).post("/api/v1/customers").set("Idempotency-Key", key),
+      exec1Cookie,
+    ).send(customerBody(body));
+    expect(second.status).toBe(201);
+    expect(second.body.id).toBe(first.body.id);
+    expect(second.body).toEqual(first.body);
+
+    expect(await prisma.customer.count({ where: { id: first.body.id } })).toBe(1);
+    const keyRow = await prisma.idempotencyKey.findUnique({
+      where: { userId_key: { userId: exec1Id, key } },
+    });
+    expect(keyRow).toBeTruthy();
+    expect(keyRow!.entityId).toBe(first.body.id);
+    expect(keyRow!.statusCode).toBe(201);
+    expect(keyRow!.entityType).toBe("customer");
+    expect(
+      await prisma.auditLog.count({
+        where: { action: "customer.created", entityId: first.body.id },
+      }),
+    ).toBe(1);
+
+    const otherUser = await withCookie(
+      request(app).post("/api/v1/customers").set("Idempotency-Key", key),
+      exec2Cookie,
+    ).send(customerBody({ name: "Idem Customer Two", mobile: "9333333332" }));
+    expect(otherUser.status).toBe(201);
+    expect(otherUser.body.id).not.toBe(first.body.id);
+    expect(
+      await prisma.idempotencyKey.count({ where: { key } }),
+    ).toBe(2);
+  });
+
+  it("replay with a missing entity returns 409 CONFLICT", async () => {
+    const key = "idem-stale-1";
+    const created = await withCookie(
+      request(app).post("/api/v1/customers").set("Idempotency-Key", key),
+      exec1Cookie,
+    ).send(customerBody({ name: "Stale Idem Co", mobile: "9333333333" }));
+    expect(created.status).toBe(201);
+    await prisma.customer.delete({ where: { id: created.body.id } });
+
+    const replay = await withCookie(
+      request(app).post("/api/v1/customers").set("Idempotency-Key", key),
+      exec1Cookie,
+    ).send(customerBody({ name: "Stale Idem Co", mobile: "9333333333" }));
+    expect(replay.status).toBe(409);
+    expect(replay.body.error.code).toBe("CONFLICT");
+  });
+});
+
+describe("GET /api/v1/customers", () => {
+  it("lists light items scoped to own customers unless proformas.view_all", async () => {
+    const own = await createCustomerAs(exec1Cookie, {
+      name: "Scope Own Customer",
+      mobile: "9444444441",
+    });
+    const other = await createCustomerAs(exec2Cookie, {
+      name: "Scope Other Customer",
+      mobile: "9444444442",
+    });
+    expect(own.status).toBe(201);
+    expect(other.status).toBe(201);
+
+    const exec1List = await withCookie(
+      request(app).get("/api/v1/customers?limit=100"),
+      exec1Cookie,
+    );
+    expect(exec1List.status).toBe(200);
+    expect(exec1List.body.items.length).toBeGreaterThan(0);
+    expect(Object.keys(exec1List.body.items[0]).sort()).toEqual(
+      [
+        "id",
+        "name",
+        "contactPerson",
+        "mobile",
+        "email",
+        "dispatchRule",
+        "advancePctDefault",
+        "isActive",
+        "createdAt",
+      ].sort(),
+    );
+    const expectedOwnIds = (
+      await prisma.customer.findMany({ where: { createdBy: exec1Id }, select: { id: true } })
+    ).map((c) => c.id);
+    expect(exec1List.body.items.map((i: { id: string }) => i.id).sort()).toEqual(
+      expectedOwnIds.sort(),
+    );
+    expect(exec1List.body.items.map((i: { id: string }) => i.id)).not.toContain(other.body.id);
+
+    const exec2List = await withCookie(
+      request(app).get("/api/v1/customers?limit=100"),
+      exec2Cookie,
+    );
+    const exec2Ids = exec2List.body.items.map((i: { id: string }) => i.id);
+    expect(exec2Ids).toContain(other.body.id);
+    expect(exec2Ids).not.toContain(own.body.id);
+
+    const managerList = await withCookie(
+      request(app).get("/api/v1/customers?limit=100"),
+      managerCookie,
+    );
+    const managerIds = managerList.body.items.map((i: { id: string }) => i.id);
+    expect(managerIds).toEqual(expect.arrayContaining([own.body.id, other.body.id]));
+    expect(managerList.body.nextCursor).toBeNull();
+
+    const adminList = await withCookie(
+      request(app).get("/api/v1/customers?limit=100"),
+      adminCookie,
+    );
+    const adminIds = adminList.body.items.map((i: { id: string }) => i.id);
+    expect(adminIds).toEqual(expect.arrayContaining([own.body.id, other.body.id]));
+  });
+
+  it("supports q, active, cursor pagination and rejects unknown/invalid params", async () => {
+    const p1 = await createCustomerAs(exec1Cookie, {
+      name: "PaginationCo One",
+      mobile: "9555555501",
+    });
+    const p2 = await createCustomerAs(exec1Cookie, {
+      name: "PaginationCo Two",
+      mobile: "9555555502",
+    });
+    const p3 = await createCustomerAs(exec1Cookie, {
+      name: "PaginationCo Three",
+      mobile: "9555555503",
+    });
+    expect([p1.status, p2.status, p3.status]).toEqual([201, 201, 201]);
+
+    const search = await withCookie(
+      request(app).get("/api/v1/customers").query({ q: "PaginationCo" }),
+      exec1Cookie,
+    );
+    expect(search.status).toBe(200);
+    expect(search.body.items).toHaveLength(3);
+
+    const byMobile = await withCookie(
+      request(app).get("/api/v1/customers").query({ q: "555555502" }),
+      exec1Cookie,
+    );
+    expect(byMobile.status).toBe(200);
+    expect(byMobile.body.items.map((i: { id: string }) => i.id)).toEqual([p2.body.id]);
+
+    const page1 = await withCookie(
+      request(app).get("/api/v1/customers").query({ q: "PaginationCo", limit: "2" }),
+      exec1Cookie,
+    );
+    expect(page1.status).toBe(200);
+    expect(page1.body.items).toHaveLength(2);
+    expect(page1.body.nextCursor).toBeTruthy();
+
+    const page2 = await withCookie(
+      request(app)
+        .get("/api/v1/customers")
+        .query({ q: "PaginationCo", limit: "2", cursor: page1.body.nextCursor }),
+      exec1Cookie,
+    );
+    expect(page2.status).toBe(200);
+    expect(page2.body.items).toHaveLength(1);
+    expect(page2.body.nextCursor).toBeNull();
+    const pagedIds = [
+      ...page1.body.items.map((i: { id: string }) => i.id),
+      ...page2.body.items.map((i: { id: string }) => i.id),
+    ];
+    expect(pagedIds.sort()).toEqual(
+      [p1.body.id, p2.body.id, p3.body.id].sort(),
+    );
+
+    const inactive = await withCookie(
+      request(app).patch(`/api/v1/customers/${p1.body.id}`),
+      exec1Cookie,
+    ).send({ isActive: false });
+    expect(inactive.status).toBe(200);
+    expect(inactive.body.isActive).toBe(false);
+
+    const activeFalse = await withCookie(
+      request(app).get("/api/v1/customers").query({ q: "PaginationCo", active: "false" }),
+      exec1Cookie,
+    );
+    expect(activeFalse.status).toBe(200);
+    expect(activeFalse.body.items.map((i: { id: string }) => i.id)).toEqual([p1.body.id]);
+
+    const activeTrue = await withCookie(
+      request(app).get("/api/v1/customers").query({ q: "PaginationCo", active: "true" }),
+      exec1Cookie,
+    );
+    expect(activeTrue.body.items.map((i: { id: string }) => i.id).sort()).toEqual(
+      [p2.body.id, p3.body.id].sort(),
+    );
+
+    const unknownQuery = await withCookie(
+      request(app).get("/api/v1/customers").query({ bogus: "1" }),
+      exec1Cookie,
+    );
+    expect(unknownQuery.status).toBe(400);
+    expect(unknownQuery.body.error.code).toBe("VALIDATION_ERROR");
+
+    const badCursor = await withCookie(
+      request(app).get("/api/v1/customers").query({ cursor: "not-a-cursor" }),
+      exec1Cookie,
+    );
+    expect(badCursor.status).toBe(400);
+    expect(badCursor.body.error.details.cursor).toBeTruthy();
+
+    const badActive = await withCookie(
+      request(app).get("/api/v1/customers").query({ active: "maybe" }),
+      exec1Cookie,
+    );
+    expect(badActive.status).toBe(400);
+
+    const badLimit = await withCookie(
+      request(app).get("/api/v1/customers").query({ limit: "0" }),
+      exec1Cookie,
+    );
+    expect(badLimit.status).toBe(400);
+    expect(badLimit.body.error.details.limit).toBeTruthy();
+  });
+
+  it("requires authentication", async () => {
+    const list = await request(app).get("/api/v1/customers");
+    expect(list.status).toBe(401);
+    expect(list.body.error.code).toBe("UNAUTHENTICATED");
+
+    const create = await request(app)
+      .post("/api/v1/customers")
+      .set("X-Requested-With", "fetch")
+      .set("Origin", ORIGIN)
+      .send(customerBody({ name: "Anon Co", mobile: "9666666666" }));
+    expect(create.status).toBe(401);
+    expect(create.body.error.code).toBe("UNAUTHENTICATED");
+  });
+});
+
+describe("GET/PATCH /api/v1/customers/:id", () => {
+  it("enforces scope: owner/manager only, out-of-scope and missing are 404", async () => {
+    const created = await createCustomerAs(exec1Cookie, {
+      name: "Detail Scope Co",
+      mobile: "9777777771",
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+
+    const otherGet = await withCookie(
+      request(app).get(`/api/v1/customers/${id}`),
+      exec2Cookie,
+    );
+    expect(otherGet.status).toBe(404);
+    expect(otherGet.body.error.code).toBe("NOT_FOUND");
+
+    const otherPatch = await withCookie(
+      request(app).patch(`/api/v1/customers/${id}`),
+      exec2Cookie,
+    ).send({ notes: "should not apply" });
+    expect(otherPatch.status).toBe(404);
+
+    const otherLedger = await withCookie(
+      request(app).get(`/api/v1/customers/${id}/ledger`),
+      exec2Cookie,
+    );
+    expect(otherLedger.status).toBe(404);
+
+    const missing = await withCookie(
+      request(app).get("/api/v1/customers/01JUNKNOWNCUSTOMER000000000"),
+      exec1Cookie,
+    );
+    expect(missing.status).toBe(404);
+
+    const ownerGet = await withCookie(
+      request(app).get(`/api/v1/customers/${id}`),
+      exec1Cookie,
+    );
+    expect(ownerGet.status).toBe(200);
+    expect(Object.keys(ownerGet.body).sort()).toEqual(
+      [
+        "id",
+        "name",
+        "contactPerson",
+        "mobile",
+        "email",
+        "billingAddress",
+        "gstin",
+        "stateCode",
+        "dispatchRule",
+        "advancePctDefault",
+        "creditLimit",
+        "creditDays",
+        "notes",
+        "isActive",
+        "createdBy",
+        "createdAt",
+        "updatedAt",
+        "ledgerSummary",
+      ].sort(),
+    );
+    expect(ownerGet.body.ledgerSummary).toEqual({
+      billed: "0.00",
+      received: "0.00",
+      adjustments: "0.00",
+      balance: "0.00",
+      overdueCount: 0,
+      overdueAmount: "0.00",
+    });
+
+    const managerGet = await withCookie(
+      request(app).get(`/api/v1/customers/${id}`),
+      managerCookie,
+    );
+    expect(managerGet.status).toBe(200);
+    expect(managerGet.body.id).toBe(id);
+
+    const managerPatch = await withCookie(
+      request(app).patch(`/api/v1/customers/${id}`),
+      managerCookie,
+    ).send({ notes: "Manager note" });
+    expect(managerPatch.status).toBe(200);
+    expect(managerPatch.body.notes).toBe("Manager note");
+  });
+
+  it("updates provided fields only, audits customer.updated before/after, and rejects createdBy", async () => {
+    const created = await createCustomerAs(exec1Cookie, {
+      name: "Patch Original Co",
+      mobile: "9777777772",
+      dispatchRule: "ADVANCE",
+      advancePctDefault: "50",
+      creditLimit: "1000",
+      creditDays: 10,
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+
+    const forbiddenField = await withCookie(
+      request(app).patch(`/api/v1/customers/${id}`),
+      exec1Cookie,
+    ).send({ createdBy: exec2Id });
+    expect(forbiddenField.status).toBe(400);
+    expect(forbiddenField.body.error.details.createdBy).toBe("Unknown field");
+
+    const updated = await withCookie(
+      request(app).patch(`/api/v1/customers/${id}`),
+      exec1Cookie,
+    ).send({
+      name: "Patch Renamed Co",
+      contactPerson: "",
+      dispatchRule: "CREDIT",
+      advancePctDefault: "",
+      creditLimit: "5000",
+      creditDays: "",
+      isActive: false,
+    });
+    expect(updated.status).toBe(200);
+    expect(updated.body).toMatchObject({
+      id,
+      name: "Patch Renamed Co",
+      contactPerson: null,
+      mobile: "9777777772",
+      dispatchRule: "CREDIT",
+      advancePctDefault: null,
+      creditLimit: "5000.00",
+      creditDays: null,
+      isActive: false,
+      createdBy: exec1Id,
+    });
+
+    const audits = await prisma.auditLog.findMany({
+      where: { action: "customer.updated", entityId: id },
+    });
+    expect(audits).toHaveLength(1);
+    const meta = audits[0]!.meta as { before: Record<string, unknown>; after: Record<string, unknown> };
+    expect(meta.before.name).toBe("Patch Original Co");
+    expect(meta.after.name).toBe("Patch Renamed Co");
+    expect(meta.before.advancePctDefault).toBe("50.00");
+    expect(meta.after.advancePctDefault).toBeNull();
+    expect(meta.before.isActive).toBe(true);
+    expect(meta.after.isActive).toBe(false);
+    expect(meta.before.mobile).toBeUndefined();
+    expect(meta.after.mobile).toBeUndefined();
+  });
+});
+
+describe("GET /api/v1/customers/:id/ledger", () => {
+  it("computes summary, chronological entries, running balance, overdue and ignores non-approved/unissued docs", async () => {
+    const created = await createCustomerAs(exec1Cookie, {
+      name: "Ledger Customer",
+      mobile: "9888888881",
+      creditDays: 30,
+    });
+    expect(created.status).toBe(201);
+    const customerId = created.body.id as string;
+
+    const pi1Id = newId();
+    const pi2Id = newId();
+    const pi3Id = newId();
+    const piDraftId = newId();
+    const piCancelledId = newId();
+    const pay1Id = newId();
+    const pay2Id = newId();
+    const payClaimedId = newId();
+    const adj1Id = newId();
+    const adj2Id = newId();
+
+    const baseProforma = {
+      customerId,
+      dispatchRule: "CREDIT" as const,
+      subtotal: new Prisma.Decimal(0),
+      taxTotal: new Prisma.Decimal(0),
+      createdBy: exec1Id,
+    };
+
+    await prisma.proforma.createMany({
+      data: [
+        {
+          ...baseProforma,
+          id: pi1Id,
+          piNo: "EA/PI/2026-27/0001",
+          status: "ISSUED",
+          total: new Prisma.Decimal("1000.00"),
+          issuedAt: new Date("2026-01-10T10:00:00.000Z"),
+        },
+        {
+          ...baseProforma,
+          id: pi2Id,
+          piNo: "EA/PI/2026-27/0002",
+          status: "ISSUED",
+          total: new Prisma.Decimal("500.00"),
+          issuedAt: new Date("2026-01-12T10:00:00.000Z"),
+        },
+        {
+          ...baseProforma,
+          id: pi3Id,
+          piNo: "EA/PI/2026-27/0003",
+          status: "ISSUED",
+          total: new Prisma.Decimal("200.00"),
+          issuedAt: new Date("2026-12-15T10:00:00.000Z"),
+        },
+        {
+          ...baseProforma,
+          id: piDraftId,
+          piNo: null,
+          status: "DRAFT",
+          total: new Prisma.Decimal("300.00"),
+          issuedAt: null,
+        },
+        {
+          ...baseProforma,
+          id: piCancelledId,
+          piNo: "EA/PI/2026-27/0004",
+          status: "CANCELLED",
+          total: new Prisma.Decimal("400.00"),
+          issuedAt: new Date("2026-01-05T10:00:00.000Z"),
+        },
+      ],
+    });
+
+    const basePayment = {
+      customerId,
+      source: "EXEC" as const,
+      createdBy: exec1Id,
+      approvedBy: adminId,
+      decidedAt: new Date("2026-01-21T10:00:00.000Z"),
+    };
+    await prisma.payment.createMany({
+      data: [
+        {
+          ...basePayment,
+          id: pay1Id,
+          proformaId: pi1Id,
+          amount: new Prisma.Decimal("400.00"),
+          mode: "UPI",
+          reference: "UTR12345",
+          paidOn: new Date("2026-01-10T00:00:00.000Z"),
+          status: "APPROVED",
+        },
+        {
+          ...basePayment,
+          id: pay2Id,
+          proformaId: pi2Id,
+          amount: new Prisma.Decimal("500.00"),
+          mode: "NEFT",
+          reference: null,
+          paidOn: new Date("2026-01-20T00:00:00.000Z"),
+          status: "APPROVED",
+        },
+        {
+          ...basePayment,
+          id: payClaimedId,
+          proformaId: pi1Id,
+          amount: new Prisma.Decimal("100.00"),
+          mode: "UPI",
+          reference: "CLAIMED-UTR",
+          paidOn: new Date("2026-01-16T00:00:00.000Z"),
+          status: "CLAIMED",
+          approvedBy: null,
+          decidedAt: null,
+        },
+      ],
+    });
+
+    await prisma.ledgerAdjustment.createMany({
+      data: [
+        {
+          id: adj1Id,
+          customerId,
+          amount: new Prisma.Decimal("50.00"),
+          reason: "Round-off discount",
+          entryDate: new Date("2026-01-18T00:00:00.000Z"),
+          createdBy: exec1Id,
+        },
+        {
+          id: adj2Id,
+          customerId,
+          amount: new Prisma.Decimal("-25.00"),
+          reason: "Credit note",
+          entryDate: new Date("2026-01-19T00:00:00.000Z"),
+          createdBy: exec1Id,
+        },
+      ],
+    });
+
+    const detail = await withCookie(
+      request(app).get(`/api/v1/customers/${customerId}`),
+      exec1Cookie,
+    );
+    expect(detail.status).toBe(200);
+    expect(detail.body.ledgerSummary).toEqual({
+      billed: "1700.00",
+      received: "900.00",
+      adjustments: "25.00",
+      balance: "775.00",
+      overdueCount: 1,
+      overdueAmount: "600.00",
+    });
+
+    const ledger = await withCookie(
+      request(app).get(`/api/v1/customers/${customerId}/ledger`),
+      exec1Cookie,
+    );
+    expect(ledger.status).toBe(200);
+    expect(ledger.body).toEqual({
+      customerId,
+      balance: "775.00",
+      entries: [
+        {
+          date: "2026-01-10",
+          type: "PI",
+          ref: "EA/PI/2026-27/0001",
+          proformaId: pi1Id,
+          debit: "1000.00",
+          credit: "0.00",
+          balance: "1000.00",
+        },
+        {
+          date: "2026-01-10",
+          type: "PAYMENT",
+          ref: "UTR12345",
+          proformaId: pi1Id,
+          paymentId: pay1Id,
+          debit: "0.00",
+          credit: "400.00",
+          balance: "600.00",
+        },
+        {
+          date: "2026-01-12",
+          type: "PI",
+          ref: "EA/PI/2026-27/0002",
+          proformaId: pi2Id,
+          debit: "500.00",
+          credit: "0.00",
+          balance: "1100.00",
+        },
+        {
+          date: "2026-01-18",
+          type: "ADJUSTMENT",
+          ref: "Round-off discount",
+          debit: "0.00",
+          credit: "50.00",
+          balance: "1050.00",
+        },
+        {
+          date: "2026-01-19",
+          type: "ADJUSTMENT",
+          ref: "Credit note",
+          debit: "25.00",
+          credit: "0.00",
+          balance: "1075.00",
+        },
+        {
+          date: "2026-01-20",
+          type: "PAYMENT",
+          ref: "NEFT",
+          proformaId: pi2Id,
+          paymentId: pay2Id,
+          debit: "0.00",
+          credit: "500.00",
+          balance: "575.00",
+        },
+        {
+          date: "2026-12-15",
+          type: "PI",
+          ref: "EA/PI/2026-27/0003",
+          proformaId: pi3Id,
+          debit: "200.00",
+          credit: "0.00",
+          balance: "775.00",
+        },
+      ],
+    });
+  });
+
+  it("reports no overdue when customer.creditDays is null", async () => {
+    const created = await createCustomerAs(exec1Cookie, {
+      name: "No Credit Days Co",
+      mobile: "9888888882",
+      creditDays: null,
+    });
+    expect(created.status).toBe(201);
+    const customerId = created.body.id as string;
+
+    await prisma.proforma.create({
+      data: {
+        id: newId(),
+        piNo: "EA/PI/2026-27/0099",
+        customerId,
+        status: "ISSUED",
+        dispatchRule: "CREDIT",
+        subtotal: new Prisma.Decimal("100.00"),
+        taxTotal: new Prisma.Decimal(0),
+        total: new Prisma.Decimal("100.00"),
+        createdBy: exec1Id,
+        issuedAt: new Date("2026-01-01T10:00:00.000Z"),
+      },
+    });
+
+    const detail = await withCookie(
+      request(app).get(`/api/v1/customers/${customerId}`),
+      exec1Cookie,
+    );
+    expect(detail.status).toBe(200);
+    expect(detail.body.ledgerSummary).toEqual({
+      billed: "100.00",
+      received: "0.00",
+      adjustments: "0.00",
+      balance: "100.00",
+      overdueCount: 0,
+      overdueAmount: "0.00",
+    });
+
+    const ledger = await withCookie(
+      request(app).get(`/api/v1/customers/${customerId}/ledger`),
+      exec1Cookie,
+    );
+    expect(ledger.status).toBe(200);
+    expect(ledger.body.balance).toBe("100.00");
+    expect(ledger.body.entries).toHaveLength(1);
+  });
+});
