@@ -157,7 +157,7 @@ export function createPublicRouter(
   router.use((req, res, next) => {
     if (req.path.startsWith("/pay/")) {
       res.setHeader("Cache-Control", "no-store");
-    } else if (req.method === "GET") {
+    } else if (req.method === "GET" || req.method === "HEAD") {
       res.setHeader("Cache-Control", PUBLIC_CACHE_CONTROL);
     } else {
       res.setHeader("Cache-Control", "no-store");
