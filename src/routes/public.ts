@@ -18,8 +18,10 @@ import {
   serializeProductDetail,
 } from "../services/catalogue.js";
 import { sendEnquiryEmail, type EmailLogger } from "../services/email.js";
+import { notifyPaymentClaimRaised } from "../services/notifications.js";
 import { generateProformaPdf } from "../services/pdf.js";
 import { computePaid, proformaDetailInclude } from "../services/proformas.js";
+import { pushToUsers } from "../services/push.js";
 import { getSettings } from "../services/settings.js";
 import { getFile, putFile } from "../services/storage.js";
 import { verifyTurnstileToken, type TurnstileVerifyFn } from "../services/turnstile.js";
@@ -593,7 +595,7 @@ export function createPublicRouter(
           }
         }
 
-        await prisma.$transaction(async (tx) => {
+        const claimNotify = await prisma.$transaction(async (tx) => {
           const proforma = await tx.proforma.findUnique({
             where: { shareToken },
             include: { customer: { select: { name: true } } },
@@ -656,8 +658,16 @@ export function createPublicRouter(
             tx,
           );
 
-          return created;
+          return notifyPaymentClaimRaised(tx, {
+            proformaId: proforma.id,
+            proformaCreatedBy: proforma.createdBy,
+            piNo: proforma.piNo,
+            paymentId: created.id,
+            amount: formatMoney(amountDue),
+          });
         });
+
+        void pushToUsers(claimNotify.userIds, claimNotify.payload);
 
         res.setHeader("Cache-Control", "no-store");
         res.status(201).json({
