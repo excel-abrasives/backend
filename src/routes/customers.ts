@@ -70,14 +70,14 @@ const createSchema = z
     contactPerson: optionalNullableText(120),
     mobile: z.string().trim().min(3).max(20),
     email: optionalNullableEmail(),
-    billingAddress: z.string().trim().min(1),
+    billingAddress: z.string().trim().min(1).max(4000),
     gstin: optionalNullableText(20),
     stateCode: optionalNullableText(4),
     dispatchRule: z.enum(DISPATCH_RULES).default("ADVANCE"),
     advancePctDefault: advancePctSchema,
     creditLimit: creditLimitSchema,
     creditDays: optionalNullableCreditDays,
-    notes: optionalNullableText(),
+    notes: optionalNullableText(4000),
   })
   .strict();
 
@@ -87,14 +87,14 @@ const patchSchema = z
     contactPerson: optionalNullableText(120),
     mobile: z.string().trim().min(3).max(20).optional(),
     email: optionalNullableEmail(),
-    billingAddress: z.string().trim().min(1).optional(),
+    billingAddress: z.string().trim().min(1).max(4000).optional(),
     gstin: optionalNullableText(20),
     stateCode: optionalNullableText(4),
     dispatchRule: z.enum(DISPATCH_RULES).optional(),
     advancePctDefault: advancePctSchema,
     creditLimit: creditLimitSchema,
     creditDays: optionalNullableCreditDays,
-    notes: optionalNullableText(),
+    notes: optionalNullableText(4000),
     isActive: z.boolean().optional(),
   })
   .strict();

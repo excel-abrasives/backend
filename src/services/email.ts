@@ -35,6 +35,11 @@ const defaultLog: EmailLogger = pino({
 
 const RESEND_API_URL = "https://api.resend.com/emails";
 
+/** Strip CR/LF and collapse whitespace from values interpolated into email subjects. */
+export function sanitizeSubjectText(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
 /** Parse settings.enquiryRecipients; any missing/invalid/empty value falls back to the default. */
 export function parseEnquiryRecipients(value: unknown): string[] {
   let raw: unknown = value;
@@ -102,7 +107,10 @@ export async function sendEnquiryEmail(
 
   const recipients = await resolveRecipients(deps);
   const fetchFn = deps.fetch ?? globalThis.fetch;
-  const subject = `New enquiry: ${input.name}${input.company ? ` (${input.company})` : ""}`.slice(0, 200);
+  const subjectPart = (value: string) => sanitizeSubjectText(value);
+  const subject = `New enquiry: ${subjectPart(input.name)}${
+    input.company ? ` (${subjectPart(input.company)})` : ""
+  }`.slice(0, 200);
   const text = buildEmailText(input);
 
   try {
@@ -127,7 +135,7 @@ export async function sendEnquiryEmail(
       log.error({ enquiryId: input.id, status }, "enquiry email failed");
       return;
     }
-    log.info({ enquiryId: input.id, recipients }, "enquiry email sent");
+    log.info({ enquiryId: input.id, recipientCount: recipients.length }, "enquiry email sent");
   } catch (err) {
     log.error({ err, enquiryId: input.id }, "enquiry email failed");
   }
@@ -197,7 +205,7 @@ export async function sendProformaEmail(
   }
 
   const fetchFn = deps.fetch ?? globalThis.fetch;
-  const subject = `Proforma Invoice ${input.piNo} from ${input.companyName}`;
+  const subject = `Proforma Invoice ${sanitizeSubjectText(input.piNo)} from ${sanitizeSubjectText(input.companyName)}`;
   const text = buildProformaEmailText(input);
   const attachments = (input.attachments ?? []).map((attachment) => ({
     filename: attachment.filename,
@@ -226,7 +234,7 @@ export async function sendProformaEmail(
       log.error({ piNo: input.piNo, status }, "proforma email failed");
       return { sent: false };
     }
-    log.info({ piNo: input.piNo, recipient: input.customerEmail }, "proforma email sent");
+    log.info({ piNo: input.piNo, recipientCount: 1 }, "proforma email sent");
     return { sent: true };
   } catch (err) {
     log.error({ err, piNo: input.piNo }, "proforma email failed");
@@ -320,7 +328,7 @@ export async function sendDigestEmail(
       log.error({ status }, "digest email failed");
       return { sent: false, skipped: false };
     }
-    log.info({ recipients: input.recipients }, "digest email sent");
+    log.info({ recipientCount: input.recipients.length }, "digest email sent");
     return { sent: true, skipped: false };
   } catch (err) {
     log.error({ err }, "digest email failed");

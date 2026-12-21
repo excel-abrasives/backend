@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
-import { ZodError, type ZodType } from "zod";
+import { z, ZodError, type ZodType } from "zod";
 import { AppError, validationError } from "../lib/errors.js";
 
 function zodDetails(error: ZodError): Record<string, unknown> {
@@ -47,4 +47,19 @@ export function validateBody<T>(schema: ZodType<T>) {
       next(err);
     }
   };
+}
+const emptyObjectSchema = z.object({}).strict();
+
+/**
+ * Strict empty-body parser for no-body POST actions:
+ * absent/null body or `{}` is allowed; non-object bodies or any keys are rejected.
+ */
+export function parseEmptyBody(req: Request): void {
+  const raw = req.body as unknown;
+  if (raw === undefined || raw === null) return;
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw validationError("Validation failed", { _root: "Expected a JSON object" });
+  }
+  if (Object.keys(raw as Record<string, unknown>).length === 0) return;
+  parseOrThrow(emptyObjectSchema, raw);
 }

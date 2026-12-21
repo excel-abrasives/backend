@@ -80,14 +80,14 @@ function decodeProductCursor(raw: string): ProductCursor {
 const factSchema = z
   .object({
     label: z.string().trim().min(1).max(500),
-    value: z.string().max(5000),
+    value: z.string().max(4000),
   })
   .strict();
 
 const specRowInput = z
   .object({
     label: z.string().trim().min(1).max(160),
-    value: z.string().max(20000),
+    value: z.string().max(4000),
     sortIndex: z.number().int(),
   })
   .strict();
@@ -105,7 +105,7 @@ const specTableInput = z
     title: nullableString(160),
     columns: z.array(z.string().max(500)).max(100),
     rows: z.array(z.array(z.string().max(2000)).max(100)).max(500),
-    note: nullableString(20000),
+    note: nullableString(4000),
     sortIndex: z.number().int(),
   })
   .strict();
@@ -115,10 +115,10 @@ const variantInput = z
     variantKey: z.string().trim().min(1).max(80),
     name: z.string().trim().min(1).max(160),
     group: nullableString(80),
-    description: z.string().max(20000),
+    description: z.string().max(4000),
     features: z.array(z.string().max(500)).optional().default([]),
     image: nullableString(255),
-    note: nullableString(20000),
+    note: nullableString(4000),
     sortIndex: z.number().int().default(0),
     specGroups: z.array(specGroupInput).optional().default([]),
     specTables: z.array(specTableInput).optional().default([]),
@@ -139,15 +139,15 @@ const productCreateSchema = z
     categoryId: z.string().trim().min(1).max(26),
     name: z.string().trim().min(1).max(160),
     tagline: z.string().max(255),
-    summary: z.string().max(20000),
-    intro: z.array(z.string().max(5000)).optional().default([]),
+    summary: z.string().max(12000),
+    intro: z.array(z.string().max(4000)).optional().default([]),
     highlights: z.array(z.string().max(500)).optional().default([]),
     facts: z.array(factSchema).optional().default([]),
     applications: z.array(z.string().max(500)).optional().default([]),
     image: z.string().trim().min(1).max(255),
     imageTone: nullableString(20),
     altImage: nullableString(255),
-    closeNote: nullableString(20000),
+    closeNote: nullableString(4000),
     seoTitle: nullableString(200),
     seoDescription: nullableString(320),
     sortIndex: z.number().int().default(0),
@@ -164,15 +164,15 @@ const productPatchSchema = z
     categoryId: z.string().trim().min(1).max(26).optional(),
     name: z.string().trim().min(1).max(160).optional(),
     tagline: z.string().max(255).optional(),
-    summary: z.string().max(20000).optional(),
-    intro: z.array(z.string().max(5000)).optional(),
+    summary: z.string().max(12000).optional(),
+    intro: z.array(z.string().max(4000)).optional(),
     highlights: z.array(z.string().max(500)).optional(),
     facts: z.array(factSchema).optional(),
     applications: z.array(z.string().max(500)).optional(),
     image: z.string().trim().min(1).max(255).optional(),
     imageTone: nullableString(20),
     altImage: nullableString(255),
-    closeNote: nullableString(20000),
+    closeNote: nullableString(4000),
     seoTitle: nullableString(200),
     seoDescription: nullableString(320),
     sortIndex: z.number().int().optional(),
@@ -187,10 +187,10 @@ const variantPatchSchema = z
     variantKey: z.string().trim().min(1).max(80).optional(),
     name: z.string().trim().min(1).max(160).optional(),
     group: nullableString(80),
-    description: z.string().max(20000).optional(),
+    description: z.string().max(4000).optional(),
     features: z.array(z.string().max(500)).optional(),
     image: nullableString(255),
-    note: nullableString(20000),
+    note: nullableString(4000),
     sortIndex: z.number().int().optional(),
   })
   .strict();
@@ -205,7 +205,7 @@ const specGroupPatchSchema = z
 const specRowPatchSchema = z
   .object({
     label: z.string().trim().min(1).max(160).optional(),
-    value: z.string().max(20000).optional(),
+    value: z.string().max(4000).optional(),
     sortIndex: z.number().int().optional(),
   })
   .strict();
@@ -215,7 +215,7 @@ const specTablePatchSchema = z
     title: nullableString(160),
     columns: z.array(z.string().max(500)).max(100).optional(),
     rows: z.array(z.array(z.string().max(2000)).max(100)).max(500).optional(),
-    note: nullableString(20000),
+    note: nullableString(4000),
     sortIndex: z.number().int().optional(),
   })
   .strict();
@@ -225,7 +225,7 @@ const categoryCreateSchema = z
     slug: slugField(120),
     name: z.string().trim().min(1).max(160),
     short: z.string().trim().min(1).max(120),
-    blurb: z.string().max(20000),
+    blurb: z.string().max(4000),
     sortIndex: z.number().int(),
   })
   .strict();
@@ -235,7 +235,7 @@ const categoryPatchSchema = z
     slug: slugField(120).optional(),
     name: z.string().trim().min(1).max(160).optional(),
     short: z.string().trim().min(1).max(120).optional(),
-    blurb: z.string().max(20000).optional(),
+    blurb: z.string().max(4000).optional(),
     sortIndex: z.number().int().optional(),
   })
   .strict();
@@ -244,7 +244,7 @@ const industryCreateSchema = z
   .object({
     slug: slugField(120),
     name: z.string().trim().min(1).max(160),
-    description: z.string().max(20000),
+    description: z.string().max(4000),
     image: nullableString(255),
     sortIndex: z.number().int(),
     productIds: z.array(z.string().trim().min(1).max(26)).optional().default([]),
@@ -255,7 +255,7 @@ const industryPatchSchema = z
   .object({
     slug: slugField(120).optional(),
     name: z.string().trim().min(1).max(160).optional(),
-    description: z.string().max(20000).optional(),
+    description: z.string().max(4000).optional(),
     image: nullableString(255),
     sortIndex: z.number().int().optional(),
     productIds: z.array(z.string().trim().min(1).max(26)).optional(),

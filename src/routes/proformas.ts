@@ -89,8 +89,8 @@ const createSchema = z
     customerId: z.string().trim().min(1),
     dispatchRule: z.enum(DISPATCH_RULES).optional(),
     requiredAdvancePct: optionalNullableDecimal({ scale: 2 }),
-    notes: optionalNullableText(),
-    terms: optionalNullableText(),
+    notes: optionalNullableText(4000),
+    terms: optionalNullableText(4000),
     items: itemsSchema,
   })
   .strict();
@@ -100,26 +100,26 @@ const patchSchema = z
     customerId: z.string().trim().min(1).optional(),
     dispatchRule: z.enum(DISPATCH_RULES).optional(),
     requiredAdvancePct: optionalNullableDecimal({ scale: 2 }),
-    notes: optionalNullableText(),
-    terms: optionalNullableText(),
+    notes: optionalNullableText(4000),
+    terms: optionalNullableText(4000),
     items: itemsSchema.optional(),
   })
   .strict();
 
 const reviseSchema = z
   .object({
-    reason: optionalNullableText(2000),
+    reason: optionalNullableText(1000),
     dispatchRule: z.enum(DISPATCH_RULES).optional(),
     requiredAdvancePct: optionalNullableDecimal({ scale: 2 }),
-    notes: optionalNullableText(),
-    terms: optionalNullableText(),
+    notes: optionalNullableText(4000),
+    terms: optionalNullableText(4000),
     items: itemsSchema.optional(),
   })
   .strict();
 
 const cancelSchema = z
   .object({
-    reason: z.preprocess(emptyToNull, z.string().max(4000).nullable().optional()),
+    reason: z.preprocess(emptyToNull, z.string().max(1000).nullable().optional()),
   })
   .strict();
 
@@ -138,7 +138,7 @@ const dispatchSchema = z
     dispatchedAt: isoDatetime,
     dispatchRef: z.string().trim().min(1).max(120),
     transport: optionalNullableText(120),
-    notes: optionalNullableText(),
+    notes: optionalNullableText(4000),
   })
   .strict();
 
@@ -621,6 +621,7 @@ export function createProformasRouter(): Router {
       const id = param(req, "id");
 
       const detail = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM proformas WHERE id = ${id} FOR UPDATE`;
         const target = await loadDetail(tx, req, id);
         if (target.status !== "DRAFT") {
           throw conflict("Only draft proformas can be issued");
@@ -675,6 +676,7 @@ export function createProformasRouter(): Router {
       const auth = req.auth!;
 
       const detail = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM proformas WHERE id = ${id} FOR UPDATE`;
         const target = await loadDetail(tx, req, id);
         if (target.status !== "ISSUED") {
           throw conflict("Only issued proformas can be revised");
@@ -767,6 +769,7 @@ export function createProformasRouter(): Router {
       const body = parseCancelBody(req);
 
       const detail = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM proformas WHERE id = ${id} FOR UPDATE`;
         const target = await loadDetail(tx, req, id);
         if (target.status !== "ISSUED") {
           throw conflict("Only issued proformas can be cancelled");
@@ -907,6 +910,7 @@ export function createProformasRouter(): Router {
       const body = req.body as z.infer<typeof patchSchema>;
 
       const detail = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM proformas WHERE id = ${id} FOR UPDATE`;
         const target = await loadDetail(tx, req, id);
         if (target.status !== "DRAFT") {
           throw conflict("Only draft proformas can be updated");
@@ -998,6 +1002,7 @@ export function createProformasRouter(): Router {
       const id = param(req, "id");
 
       await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM proformas WHERE id = ${id} FOR UPDATE`;
         const target = await tx.proforma.findFirst({
           where: scopedProformaWhere(req, id),
         });

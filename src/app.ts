@@ -32,6 +32,47 @@ export const REDACT_PATHS = [
   'res.headers["set-cookie"]',
 ];
 
+/** Mask share tokens in logged URLs (public pay API and hosted pay page). */
+export function sanitizeLogUrl(url: string): string {
+  return url
+    .replace(/(\/api\/v1\/public\/pay\/)[^/?#]+/g, "$1[redacted]")
+    .replace(/(\/pay\/)[^/?#]+/g, "$1[redacted]")
+    .replace(/([?&]shareToken=)[^&#]*/g, "$1[redacted]");
+}
+
+interface LogRequestLike {
+  id?: unknown;
+  method?: unknown;
+  url?: unknown;
+  originalUrl?: unknown;
+  headers?: unknown;
+  remoteAddress?: unknown;
+  remotePort?: unknown;
+  raw?: { url?: unknown; originalUrl?: unknown };
+}
+
+/** Pino-http request serializer that never logs raw share tokens in URLs. */
+export function serializeRequestForLog(req: LogRequestLike) {
+  const url = typeof req.url === "string" ? sanitizeLogUrl(req.url) : req.url;
+  const rawUrl = typeof req.raw?.url === "string" ? sanitizeLogUrl(req.raw.url) : undefined;
+  const originalUrlRaw =
+    typeof req.originalUrl === "string"
+      ? req.originalUrl
+      : typeof req.raw?.originalUrl === "string"
+        ? req.raw.originalUrl
+        : undefined;
+  return {
+    id: req.id,
+    method: req.method,
+    url,
+    ...(originalUrlRaw !== undefined ? { originalUrl: sanitizeLogUrl(originalUrlRaw) } : {}),
+    ...(rawUrl !== undefined ? { rawUrl } : {}),
+    headers: req.headers,
+    remoteAddress: req.remoteAddress,
+    remotePort: req.remotePort,
+  };
+}
+
 /**
  * Locate the built web-portal SPA assets.
  *
@@ -67,12 +108,17 @@ export function createApp(options: CreateAppOptions = {}): Express {
 
   // CSP: the portal loads seeded catalogue images (/images/...) from the public
   // site origin and admins can store absolute https image URLs; Helmet's default
-  // `img-src 'self' data:` blocks both. Everything else stays on Helmet's defaults.
+  // `img-src 'self' data:` blocks both. Cloudflare Turnstile (public enquiry form)
+  // needs its script/frame/connect origins. Everything else stays on Helmet defaults;
+  // style-src remains Helmet's default (documented trade-off).
   app.use(
     helmet({
       contentSecurityPolicy: {
         directives: {
           "img-src": ["'self'", "data:", "blob:", "https:"],
+          "script-src": ["'self'", "https://challenges.cloudflare.com"],
+          "frame-src": ["'self'", "https://challenges.cloudflare.com"],
+          "connect-src": ["'self'", "https://challenges.cloudflare.com"],
         },
       },
     }),
@@ -84,6 +130,9 @@ export function createApp(options: CreateAppOptions = {}): Express {
     const httpLoggerOptions = {
       level: config.LOG_LEVEL satisfies LogLevel,
       redact: { paths: REDACT_PATHS, censor: "[redacted]" },
+      serializers: {
+        req: (req: LogRequestLike) => serializeRequestForLog(req),
+      },
     };
     app.use(
       options.logStream
@@ -94,6 +143,13 @@ export function createApp(options: CreateAppOptions = {}): Express {
 
   app.use(express.json({ limit: "1mb" }));
   app.use(cookieParser());
+
+  // Default every API response to no-store unless a handler overrides it (public
+  // catalogue GETs, exports, auth and /public/pay/* set their own value).
+  app.use("/api/v1", (_req, res, next) => {
+    if (!res.getHeader("Cache-Control")) res.setHeader("Cache-Control", "no-store");
+    next();
+  });
 
   const rateLimitMode = options.rateLimits ?? (config.RATE_LIMIT_DISABLED ? "off" : "default");
   const limiters = resolveLimiters(rateLimitMode);

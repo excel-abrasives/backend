@@ -295,6 +295,13 @@ async function seedAdmin(): Promise<{ email: string; action: "created" | "update
 }
 
 async function main() {
+  if (FORCE && process.env.NODE_ENV === "production") {
+    throw new Error("Refusing to run seed with --force when NODE_ENV=production");
+  }
+  const adminPassword = process.env.SEED_ADMIN_PASSWORD ?? "";
+  if (Buffer.byteLength(adminPassword, "utf8") > 72) {
+    throw new Error("SEED_ADMIN_PASSWORD must be at most 72 UTF-8 bytes (bcrypt limit)");
+  }
   const settings = await seedSettings();
   const catalogue = await seedCatalogue();
   const admin = await seedAdmin();

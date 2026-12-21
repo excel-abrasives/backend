@@ -38,7 +38,7 @@ const pageCreateSchema = z
   .object({
     slug: slugField(160),
     title: z.string().trim().min(1).max(200),
-    body: z.string().max(100000),
+    body: z.string().max(4000),
     seoTitle: nullableString(200),
     seoDescription: nullableString(320),
     isPublished: z.boolean().optional().default(false),
@@ -49,7 +49,7 @@ const pagePatchSchema = z
   .object({
     slug: slugField(160).optional(),
     title: z.string().trim().min(1).max(200).optional(),
-    body: z.string().max(100000).optional(),
+    body: z.string().max(4000).optional(),
     seoTitle: nullableString(200),
     seoDescription: nullableString(320),
     isPublished: z.boolean().optional(),

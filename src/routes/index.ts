@@ -33,7 +33,7 @@ export function createApiRouter(
   router.use("/proformas", createProformasRouter());
   router.use("/dispatch", createDispatchRouter());
   router.use("/payments", createPaymentsRouter());
-  router.use("/visits", createVisitsRouter());
+  router.use("/visits", createVisitsRouter(limiters));
   router.use("/notifications", createNotificationsRouter());
   router.use("/devices", createDevicesRouter());
   router.use("/settings", createSettingsRouter());
@@ -41,6 +41,6 @@ export function createApiRouter(
   router.use("/dashboard", createDashboardRouter());
   router.use("/audit-log", createAuditLogRouter());
   router.use("/exports", createExportsRouter());
-  router.use("/cron", createCronRouter());
+  router.use("/cron", createCronRouter(limiters));
   return router;
 }

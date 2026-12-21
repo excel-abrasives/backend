@@ -109,8 +109,32 @@ describe("atomic refresh rotation", () => {
     const loser = a.status === 401 ? a : b;
     expect(loser.body.error.code).toBe("UNAUTHENTICATED");
 
-    // Let any post-claim chain revocation outside the transaction settle.
-    await new Promise((r) => setTimeout(r, 150));
+    // Wait deterministically for any post-claim chain revocation to settle.
+    const pollUntil = async (predicate: () => Promise<boolean>, timeoutMs = 2000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await predicate()) return true;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return predicate();
+    };
+    expect(
+      await pollUntil(async () => {
+        const active = await prisma.refreshToken.count({
+          where: { userId: alphaId, revokedAt: null },
+        });
+        const stored = await prisma.refreshToken.findMany({ where: { userId: alphaId } });
+        const claimed = stored.find((r) => r.revokedAt !== null);
+        const survivor = stored.find((r) => r.revokedAt === null);
+        return (
+          active === 1 &&
+          stored.length === 2 &&
+          claimed !== undefined &&
+          survivor !== undefined &&
+          claimed.replacedById === survivor.id
+        );
+      }),
+    ).toBe(true);
 
     const active = await prisma.refreshToken.count({ where: { userId: alphaId, revokedAt: null } });
     expect(active).toBe(1);
@@ -387,5 +411,35 @@ describe("token hashing", () => {
     expect(row).toBeNull();
     const any = await prisma.session.findFirst({ orderBy: { createdAt: "desc" } });
     expect(any!.tokenHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe("P10 hardening: CSP allows Cloudflare Turnstile", () => {
+  it("includes challenges.cloudflare.com in script/frame/connect-src without unsafe-inline in script-src", async () => {
+    const res = await request(app).get("/api/v1/definitely-not-a-route");
+    expect(res.status).toBe(404);
+    const csp = String(res.headers["content-security-policy"] ?? "");
+    expect(csp.length).toBeGreaterThan(0);
+    const directives = new Map<string, string[]>();
+    for (const part of csp.split(";")) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const [name, ...tokens] = trimmed.split(/\s+/);
+      directives.set(name!.toLowerCase(), tokens);
+    }
+    for (const name of ["script-src", "frame-src", "connect-src"]) {
+      const tokens = directives.get(name);
+      expect(tokens, name).toBeDefined();
+      expect(tokens, name).toContain("'self'");
+      expect(tokens, name).toContain("https://challenges.cloudflare.com");
+    }
+    const scriptSrc = directives.get("script-src")!;
+    expect(scriptSrc).not.toContain("'unsafe-inline'");
+    expect(scriptSrc).not.toContain("'unsafe-eval'");
+    const imgSrc = directives.get("img-src")!;
+    expect(imgSrc).toContain("'self'");
+    expect(imgSrc).toContain("data:");
+    expect(imgSrc).toContain("blob:");
+    expect(imgSrc).toContain("https:");
   });
 });

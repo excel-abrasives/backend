@@ -829,3 +829,38 @@ describe("GET /api/v1/exports/:resource.csv", () => {
     expect(await prisma.auditLog.count({ where: { entityType: "export" } })).toBe(0);
   });
 });
+
+describe("P2 hardening: CSV formula injection", () => {
+  it("escapeCsvField prefixes formula starters with a single quote and still quotes when needed", () => {
+    expect(escapeCsvField("=1+1")).toBe("'=1+1");
+    expect(escapeCsvField("+1+1")).toBe("'+1+1");
+    expect(escapeCsvField("-1+1")).toBe("'-1+1");
+    expect(escapeCsvField("@SUM(A1)")).toBe("'@SUM(A1)");
+    expect(escapeCsvField("\t=1")).toBe("'\t=1");
+    expect(escapeCsvField("\r=1")).toBe("\"'\r=1\"");
+    expect(escapeCsvField("Normal text")).toBe("Normal text");
+    expect(escapeCsvField("Acme, Ltd")).toBe('"Acme, Ltd"');
+  });
+
+  it("neutralises a customer name that looks like a formula in customers.csv", async () => {
+    const evilName = '=HYPERLINK("http://evil","x")';
+    const created = await withCookie(request(app).post(`${API}/customers`), adminCookie).send({
+      name: evilName,
+      mobile: "9876500099",
+      billingAddress: "Formula Street",
+      dispatchRule: "FULL",
+    });
+    expect(created.status).toBe(201);
+
+    const res = await withCookie(
+      request(app).get(`${API}/exports/customers.csv`),
+      managerCookie,
+    );
+    expect(res.status).toBe(200);
+    const line = res.text
+      .split("\r\n")
+      .find((row) => row.includes(created.body.id as string));
+    expect(line).toBeTruthy();
+    expect(line).toContain('"\'=HYPERLINK(""http://evil"",""x"")"');
+  });
+});

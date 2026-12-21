@@ -31,8 +31,9 @@ let exec2Cookie: string;
 let managerCookie: string;
 let baseCustomerId: string;
 
+// Minimal JPEG with SOF0 dimensions 1280x720 (matches photoFields defaults).
 const JPEG_BUFFER = Buffer.from([
-  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9,
+  0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x02, 0xd0, 0x05, 0x00, 0x00,
 ]);
 
 const VISIT_KEYS = [
@@ -887,5 +888,82 @@ describe("POST /api/v1/visits/:id/photos and file serving", () => {
       "01J00000000000000000000000",
     );
     expect(missingVisit.status).toBe(404);
+  });
+});
+
+describe("P15 hardening: verified JPEG dimensions on visit photos", () => {
+  it("accepts a valid JPEG whose real dimensions match and stores the verified size", async () => {
+    const visit = await createVisit(exec1Cookie, { placeName: "Verify Dims Site" });
+    expect(visit.status).toBe(201);
+    const res = await uploadPhoto(exec1Cookie, visit.body.id as string);
+    expect(res.status).toBe(201);
+    expect(res.body.width).toBe(1280);
+    expect(res.body.height).toBe(720);
+  });
+
+  it("rejects mismatched client-supplied width/height with 400 details", async () => {
+    const visit = await createVisit(exec1Cookie, { placeName: "Mismatch Dims Site" });
+    expect(visit.status).toBe(201);
+    const res = await uploadPhoto(exec1Cookie, visit.body.id as string, {
+      fields: photoFields({ width: "1281" }),
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe("VALIDATION_ERROR");
+    expect(res.body.error.details.width).toBe("Does not match image dimensions");
+    expect(await prisma.visitPhoto.count({ where: { visitId: visit.body.id } })).toBe(0);
+
+    const badHeight = await uploadPhoto(exec1Cookie, visit.body.id as string, {
+      fields: photoFields({ height: "721" }),
+    });
+    expect(badHeight.status).toBe(400);
+    expect(badHeight.body.error.details.height).toBe("Does not match image dimensions");
+  });
+
+  it("rejects bytes starting FF D8 FF that are not a parseable JPEG", async () => {
+    const visit = await createVisit(exec1Cookie, { placeName: "Fake JPEG Site" });
+    expect(visit.status).toBe(201);
+    const res = await uploadPhoto(exec1Cookie, visit.body.id as string, {
+      buffer: Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x01, 0x02, 0x03]),
+      fields: photoFields(),
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe("VALIDATION_ERROR");
+    expect(res.body.error.details.file).toBe("Only JPEG images are allowed");
+    expect(await prisma.visitPhoto.count({ where: { visitId: visit.body.id } })).toBe(0);
+  });
+});
+
+describe("P4 hardening: uploads rate limiter on visit photos", () => {
+  it("limits a user to 2 uploads/min and allows a different user", async () => {
+    const limited = createApp({
+      rateLimits: { uploadsPerMin: 2, globalPerMin: 1000 },
+    });
+    const visit1 = await createVisit(exec1Cookie, { placeName: "Rate Limited Site 1" });
+    expect(visit1.status).toBe(201);
+    const visit1Id = visit1.body.id as string;
+
+    const uploadAs = (appInstance: Express, cookie: string, visitId: string, name: string) => {
+      let req = withCookie(
+        request(appInstance).post(`${API}/visits/${visitId}/photos`),
+        cookie,
+      );
+      for (const [key, value] of Object.entries(photoFields())) req = req.field(key, value);
+      return req.attach("file", JPEG_BUFFER, { filename: name, contentType: "image/jpeg" });
+    };
+
+    for (let i = 0; i < 2; i++) {
+      const res = await uploadAs(limited, exec1Cookie, visit1Id, `rl-${i}.jpg`);
+      expect(res.status).toBe(201);
+    }
+    const third = await uploadAs(limited, exec1Cookie, visit1Id, "rl-3.jpg");
+    expect(third.status).toBe(429);
+    expect(third.body).toEqual({
+      error: { code: "RATE_LIMITED", message: "Too many uploads. Try again later." },
+    });
+
+    const visit2 = await createVisit(exec2Cookie, { placeName: "Rate Limited Site 2" });
+    expect(visit2.status).toBe(201);
+    const otherUser = await uploadAs(limited, exec2Cookie, visit2.body.id as string, "ok.jpg");
+    expect(otherUser.status).toBe(201);
   });
 });

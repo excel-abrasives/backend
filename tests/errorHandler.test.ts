@@ -76,6 +76,17 @@ describe("errorHandler Prisma mapping", () => {
     expect(r.body).toEqual({ error: { code: "VALIDATION_ERROR", message: "Invalid request" } });
   });
 
+  it("maps P2000 and P2020 → 400 VALIDATION_ERROR without leaking DB text", () => {
+    for (const code of ["P2000", "P2020"]) {
+      const r = runErrorHandler(
+        prismaError("PrismaClientKnownRequestError", code, "Value too long for column secret_col"),
+      );
+      expect(r.status).toBe(400);
+      expect(r.body).toEqual({ error: { code: "VALIDATION_ERROR", message: "Invalid request" } });
+      expect(JSON.stringify(r.body)).not.toContain("secret_col");
+    }
+  });
+
   it("maps body-parser entity.too.large → 413 PAYLOAD_TOO_LARGE", () => {
     const err = new SyntaxError("request entity too large") as SyntaxError & {
       status?: number;

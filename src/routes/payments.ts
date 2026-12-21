@@ -4,12 +4,13 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
 import { conflict, notFound } from "../lib/errors.js";
+import { todayIstDateString } from "../lib/dates.js";
 import { param } from "../lib/http.js";
 import { formatMoney, validateDecimalInput, type DecimalInputOptions } from "../lib/money.js";
 import { newId } from "../lib/ulid.js";
 import { authenticate, canViewAllProformas, requirePermission } from "../middleware/auth.js";
 import { withIdempotency } from "../middleware/idempotency.js";
-import { parseOrThrow, validateBody } from "../middleware/validate.js";
+import { parseEmptyBody, parseOrThrow, validateBody } from "../middleware/validate.js";
 import { audit } from "../services/audit.js";
 import {
   createNotifications,
@@ -80,7 +81,11 @@ const createSchema = z
     paidOn: z
       .string()
       .trim()
-      .refine(isValidDateOnly, "Must be a valid date (YYYY-MM-DD)"),
+      .refine(isValidDateOnly, "Must be a valid date (YYYY-MM-DD)")
+      .refine(
+        (value) => !isValidDateOnly(value) || value <= todayIstDateString(),
+        "paidOn cannot be in the future",
+      ),
   })
   .strict();
 
@@ -282,6 +287,7 @@ export function createPaymentsRouter(): Router {
     requirePermission("payments.approve"),
     async (req, res, next) => {
       try {
+        parseEmptyBody(req);
         const id = param(req, "id");
         const auth = req.auth!;
 
@@ -311,6 +317,9 @@ export function createPaymentsRouter(): Router {
             },
           });
           if (!proforma) throw notFound();
+          if (proforma.status !== "ISSUED") {
+            throw conflict("Only payments for issued proformas can be approved");
+          }
 
           const paidBefore = computePaid(proforma, proforma.payments);
           const paidAfter = computePaid(

@@ -121,6 +121,7 @@ export function createAuthRouter(limiters: AppLimiters | null): Router {
   const appAccountLimiter = limiters?.appAccount ?? passThrough;
   const appLoginLimiter = limiters?.appLogin ?? passThrough;
   const appRefreshLimiter = limiters?.appRefresh ?? passThrough;
+  const changePasswordLimiter = limiters?.changePassword ?? passThrough;
 
   authRouter.post(
     "/login",
@@ -232,6 +233,7 @@ export function createAuthRouter(limiters: AppLimiters | null): Router {
   authRouter.post(
     "/change-password",
     authenticate(),
+    changePasswordLimiter,
     validateBody(changePasswordSchema),
     async (req, res, next) => {
       try {

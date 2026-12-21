@@ -4,7 +4,9 @@ import { resetDb } from "./db.js";
 import {
   DEFAULT_ENQUIRY_RECIPIENTS,
   parseEnquiryRecipients,
+  sanitizeSubjectText,
   sendEnquiryEmail,
+  sendProformaEmail,
   type EmailLogger,
   type EnquiryEmailInput,
 } from "../src/services/email.js";
@@ -202,5 +204,56 @@ describe("sendEnquiryEmail", () => {
     });
     const [, init3] = fetchMock3.mock.calls[0] as unknown as [string, RequestInit];
     expect((JSON.parse(String(init3.body)) as { to: string[] }).to).toEqual(["ops@example.com"]);
+  });
+});
+
+describe("email subject sanitisation", () => {
+  it("strips CR/LF and collapses whitespace in interpolated subject parts", () => {
+    expect(sanitizeSubjectText("Acme\r\nBcc: evil@example.com")).toBe("Acme Bcc: evil@example.com");
+    expect(sanitizeSubjectText("  Line1\nLine2\t  ")).toBe("Line1 Line2");
+  });
+
+  it("never puts CR/LF in enquiry or proforma email subjects", async () => {
+    const capture: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      capture.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return new Response(JSON.stringify({ id: "email_ok" }), { status: 200 });
+    });
+    const { log } = captureLogger();
+
+    await sendEnquiryEmail(sampleInput({ name: "Buyer\r\nBcc: x", company: "Acme\nalso" }), {
+      fetch: fetchMock as unknown as typeof fetch,
+      apiKey: "re_test_key",
+      mailFrom: "Excel <sales@excelabrasive.com>",
+      recipients: ["sales@example.com"],
+      log,
+    });
+    await sendProformaEmail(
+      {
+        piNo: "EA/PI/2026-27/0001\r\nX",
+        companyName: "Excel\nAbrasives",
+        customerName: "Buyer",
+        customerEmail: "buyer@example.com",
+        total: "100.00",
+        amountDue: "100.00",
+        shareUrl: "https://sales.excelabrasive.com/pay/token",
+      },
+      {
+        fetch: fetchMock as unknown as typeof fetch,
+        apiKey: "re_test_key",
+        mailFrom: "Excel <sales@excelabrasive.com>",
+        log,
+      },
+    );
+
+    expect(capture).toHaveLength(2);
+    for (const body of capture) {
+      const subject = String(body.subject);
+      expect(subject).not.toMatch(/[\r\n]/);
+    }
+    expect(String(capture[0]!.subject)).toContain("Buyer Bcc: x (Acme also)");
+    expect(String(capture[1]!.subject)).toBe(
+      "Proforma Invoice EA/PI/2026-27/0001 X from Excel Abrasives",
+    );
   });
 });

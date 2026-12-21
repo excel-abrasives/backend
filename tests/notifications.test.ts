@@ -486,3 +486,72 @@ describe("Devices API", () => {
     expect(repeat.status).toBe(404);
   });
 });
+
+describe("P17 hardening: strict empty body on read actions", () => {
+  it("read-all accepts no body and {} but rejects unknown fields", async () => {
+    await prisma.notification.deleteMany({ where: { userId: userAId } });
+    await seedNotification({
+      userId: userAId,
+      createdAt: new Date("2026-02-01T00:00:00.000Z"),
+    });
+
+    const noBody = await withCookie(
+      request(app).post(`${API}/notifications/read-all`),
+      userACookie,
+    ).send();
+    expect(noBody.status).toBe(204);
+
+    const empty = await withCookie(
+      request(app).post(`${API}/notifications/read-all`),
+      userACookie,
+    ).send({});
+    expect(empty.status).toBe(204);
+
+    const extra = await withCookie(
+      request(app).post(`${API}/notifications/read-all`),
+      userACookie,
+    ).send({ extra: 1 });
+    expect(extra.status).toBe(400);
+    expect(extra.body.error.code).toBe("VALIDATION_ERROR");
+    expect(extra.body.error.details.extra).toBe("Unknown field");
+  });
+
+  it(":id/read accepts no body and {} but rejects unknown fields", async () => {
+    await prisma.notification.deleteMany({ where: { userId: userAId } });
+    const id1 = await seedNotification({
+      userId: userAId,
+      createdAt: new Date("2026-02-02T00:00:00.000Z"),
+    });
+    const id2 = await seedNotification({
+      userId: userAId,
+      createdAt: new Date("2026-02-03T00:00:00.000Z"),
+    });
+
+    const noBody = await withCookie(
+      request(app).post(`${API}/notifications/${id1}/read`),
+      userACookie,
+    ).send();
+    expect(noBody.status).toBe(204);
+
+    const empty = await withCookie(
+      request(app).post(`${API}/notifications/${id2}/read`),
+      userACookie,
+    ).send({});
+    expect(empty.status).toBe(204);
+
+    const id3 = await seedNotification({
+      userId: userAId,
+      createdAt: new Date("2026-02-04T00:00:00.000Z"),
+    });
+    const extra = await withCookie(
+      request(app).post(`${API}/notifications/${id3}/read`),
+      userACookie,
+    ).send({ extra: true });
+    expect(extra.status).toBe(400);
+    expect(extra.body.error.code).toBe("VALIDATION_ERROR");
+    expect(extra.body.error.details.extra).toBe("Unknown field");
+
+    const row = await prisma.notification.findUniqueOrThrow({ where: { id: id3 } });
+    expect(row.readAt).toBeNull();
+  });
+});

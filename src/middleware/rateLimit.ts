@@ -56,6 +56,8 @@ export interface RateLimitConfig {
   payPerMin: number;
   claimsPerHour: number;
   uploadsPerMin: number;
+  changePasswordPerMin: number;
+  cronPerMin: number;
 }
 
 export interface AppLimiters {
@@ -69,6 +71,8 @@ export interface AppLimiters {
   publicPay: RequestHandler;
   payClaims: RequestHandler;
   uploads: RequestHandler;
+  changePassword: RequestHandler;
+  cron: RequestHandler;
 }
 
 export function defaultRateLimits(): RateLimitConfig {
@@ -82,6 +86,8 @@ export function defaultRateLimits(): RateLimitConfig {
     payPerMin: 30,
     claimsPerHour: 5,
     uploadsPerMin: 60,
+    changePasswordPerMin: 10,
+    cronPerMin: 30,
   };
 }
 
@@ -93,6 +99,7 @@ const ENQUIRY_MSG = "Too many enquiries. Try again later.";
 const PAY_MSG = "Too many requests. Try again later.";
 const CLAIMS_MSG = "Too many payment reports. Try again later.";
 const UPLOAD_MSG = "Too many uploads. Try again later.";
+const CHANGE_PASSWORD_MSG = "Too many password change attempts. Try again later.";
 
 export function buildLimiters(cfg: RateLimitConfig): AppLimiters {
   return {
@@ -157,6 +164,18 @@ export function buildLimiters(cfg: RateLimitConfig): AppLimiters {
       limit: cfg.uploadsPerMin,
       message: UPLOAD_MSG,
       keyGenerator: (req: Request) => `user:${req.auth?.user.id ?? ipKey(req)}`,
+    }),
+    changePassword: createLimiter({
+      windowMs: 60_000,
+      limit: cfg.changePasswordPerMin,
+      message: CHANGE_PASSWORD_MSG,
+      keyGenerator: ipKey,
+    }),
+    cron: createLimiter({
+      windowMs: 60_000,
+      limit: cfg.cronPerMin,
+      message: GLOBAL_MSG,
+      keyGenerator: ipKey,
     }),
   };
 }

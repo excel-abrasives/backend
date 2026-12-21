@@ -63,5 +63,8 @@ jobs:
           APP_ORIGIN: http://localhost:5173
         run: npm test
 
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
       - name: Build
         run: npm run build

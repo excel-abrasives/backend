@@ -903,7 +903,20 @@ describe("POST /api/v1/payments/:id/approve", () => {
       amount: "6000.00",
       status: "CLAIMED",
     });
-    expect((await approveAs(approverCookie, cancelledClaim)).status).toBe(200);
+    const cancelledApprove = await approveAs(approverCookie, cancelledClaim);
+    expect(cancelledApprove.status).toBe(409);
+    expect(cancelledApprove.body.error.code).toBe("CONFLICT");
+    expect(cancelledApprove.body.error.message).toBe(
+      "Only payments for issued proformas can be approved",
+    );
+    expect(
+      (await prisma.payment.findUniqueOrThrow({ where: { id: cancelledClaim } })).status,
+    ).toBe("CLAIMED");
+    expect(
+      await prisma.auditLog.count({
+        where: { action: "payment.approved", entityId: cancelledClaim },
+      }),
+    ).toBe(0);
     expect(
       await prisma.notification.count({
         where: { userId: dispatchId, type: "pi.gate_met", entityId: cancelledProforma.id },
@@ -1085,5 +1098,105 @@ describe("Customer-link claims notifications", () => {
         where: { userId: dispatchId, type: "pi.gate_met", entityId: proforma.id },
       }),
     ).toBe(1);
+  });
+});
+
+function istDateOffset(days: number): string {
+  const ist = new Date(Date.now() + 5.5 * 3600_000 + days * 86_400_000);
+  return ist.toISOString().slice(0, 10);
+}
+
+describe("P3 hardening: reject still works on a cancelled proforma", () => {
+  it("rejects a CLAIMED payment on a CANCELLED PI and clears the queue", async () => {
+    const customerId = await createCustomerDirect(exec1Id);
+    const proforma = await createProformaDirect({
+      customerId,
+      createdBy: exec1Id,
+      status: "CANCELLED",
+      total: "10000.00",
+    });
+    const claimId = await createPaymentDirect({
+      proformaId: proforma.id,
+      customerId,
+      createdBy: exec1Id,
+      amount: "1000.00",
+      status: "CLAIMED",
+    });
+    const res = await withCookie(
+      request(app).post(`${API}/payments/${claimId}/reject`),
+      approverCookie,
+    ).send({ reason: "PI cancelled" });
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe("REJECTED");
+    expect(res.body.rejectionReason).toBe("PI cancelled");
+    expect(
+      await prisma.auditLog.count({
+        where: { action: "payment.rejected", entityId: claimId },
+      }),
+    ).toBe(1);
+    const row = await prisma.proforma.findUniqueOrThrow({ where: { id: proforma.id } });
+    expect(row.status).toBe("CANCELLED");
+  });
+});
+
+describe("P14 hardening: paidOn cannot be in the future", () => {
+  it("rejects tomorrow (IST) with 400 and accepts today", async () => {
+    const customerId = await createCustomerDirect(exec1Id);
+    const proforma = await createProformaDirect({ customerId, createdBy: exec1Id });
+
+    const future = await withCookie(request(app).post(`${API}/payments`), exec1Cookie).send(
+      paymentBody(proforma.id, { paidOn: istDateOffset(1), amount: "100.00" }),
+    );
+    expect(future.status).toBe(400);
+    expect(future.body.error.code).toBe("VALIDATION_ERROR");
+    expect(future.body.error.details.paidOn).toBe("paidOn cannot be in the future");
+    expect(await prisma.payment.count({ where: { proformaId: proforma.id } })).toBe(0);
+
+    const today = await withCookie(request(app).post(`${API}/payments`), exec1Cookie).send(
+      paymentBody(proforma.id, { paidOn: istDateOffset(0), amount: "100.00" }),
+    );
+    expect(today.status).toBe(201);
+    expect(today.body.paidOn).toBe(istDateOffset(0));
+  });
+});
+
+describe("P17 hardening: strict empty body on approve", () => {
+  it("accepts absent body and {} and rejects unknown fields/non-object bodies", async () => {
+    const customerId = await createCustomerDirect(exec1Id);
+    const proforma = await createProformaDirect({ customerId, createdBy: exec1Id });
+    const claim1 = await claimAs(exec1Cookie, proforma.id, "100.00");
+    expect(claim1.status).toBe(201);
+    const approveEmpty = await withCookie(
+      request(app).post(`${API}/payments/${claim1.body.id}/approve`),
+      approverCookie,
+    ).send({});
+    expect(approveEmpty.status).toBe(200);
+
+    const claim2 = await claimAs(exec1Cookie, proforma.id, "100.00");
+    expect(claim2.status).toBe(201);
+    const extra = await withCookie(
+      request(app).post(`${API}/payments/${claim2.body.id}/approve`),
+      approverCookie,
+    ).send({ extra: true });
+    expect(extra.status).toBe(400);
+    expect(extra.body.error.code).toBe("VALIDATION_ERROR");
+    expect(extra.body.error.details.extra).toBe("Unknown field");
+    const stillClaimed = await prisma.payment.findUniqueOrThrow({
+      where: { id: claim2.body.id as string },
+    });
+    expect(stillClaimed.status).toBe("CLAIMED");
+
+    const arrayBody = await withCookie(
+      request(app).post(`${API}/payments/${claim2.body.id}/approve`),
+      approverCookie,
+    ).send([1]);
+    expect(arrayBody.status).toBe(400);
+    expect(arrayBody.body.error.code).toBe("VALIDATION_ERROR");
+
+    const noBody = await withCookie(
+      request(app).post(`${API}/payments/${claim2.body.id}/approve`),
+      approverCookie,
+    ).send();
+    expect(noBody.status).toBe(200);
   });
 });

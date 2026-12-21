@@ -6,7 +6,7 @@ import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
 import { notFound } from "../lib/errors.js";
 import { param } from "../lib/http.js";
 import { authenticate } from "../middleware/auth.js";
-import { parseOrThrow } from "../middleware/validate.js";
+import { parseEmptyBody, parseOrThrow } from "../middleware/validate.js";
 
 const listQuerySchema = z
   .object({
@@ -109,6 +109,7 @@ export function createNotificationsRouter(): Router {
 
   router.post("/read-all", async (req, res, next) => {
     try {
+      parseEmptyBody(req);
       const auth = req.auth!;
       await prisma.notification.updateMany({
         where: { userId: auth.user.id, readAt: null },
@@ -122,6 +123,7 @@ export function createNotificationsRouter(): Router {
 
   router.post("/:id/read", async (req, res, next) => {
     try {
+      parseEmptyBody(req);
       const auth = req.auth!;
       const id = param(req, "id");
       const existing = await prisma.notification.findFirst({

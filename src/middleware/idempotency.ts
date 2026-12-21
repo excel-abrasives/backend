@@ -126,7 +126,12 @@ export async function withIdempotency<TBody>(
   const existing = await prisma.idempotencyKey.findUnique({
     where: { userId_key: { userId, key } },
   });
-  if (existing) return replayRecord(existing);
+  if (existing) {
+    if (existing.endpoint !== options.endpoint) {
+      throw conflict("Idempotency-Key was already used for a different request");
+    }
+    return replayRecord(existing);
+  }
 
   try {
     const created = await prisma.$transaction(async (tx) => {
@@ -153,7 +158,12 @@ export async function withIdempotency<TBody>(
     const raced = await prisma.idempotencyKey.findUnique({
       where: { userId_key: { userId, key } },
     });
-    if (raced) return replayRecord(raced);
+    if (raced) {
+      if (raced.endpoint !== options.endpoint) {
+        throw conflict("Idempotency-Key was already used for a different request");
+      }
+      return replayRecord(raced);
+    }
     throw err;
   }
 }

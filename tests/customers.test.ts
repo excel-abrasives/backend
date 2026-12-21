@@ -978,3 +978,64 @@ describe("GET /api/v1/customers/:id/ledger", () => {
     expect(ledger.body.entries).toHaveLength(1);
   });
 });
+
+describe("P11 hardening: text field caps", () => {
+  it("rejects a 70,000-char billingAddress with 400 VALIDATION_ERROR details", async () => {
+    const res = await createCustomerAs(exec1Cookie, {
+      name: "Long Address Co",
+      mobile: "9876999001",
+      billingAddress: "x".repeat(70_000),
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe("VALIDATION_ERROR");
+    expect(res.body.error.details.billingAddress).toBeDefined();
+  });
+});
+
+describe("P16 hardening: API Cache-Control default", () => {
+  it("authenticated GET /api/v1/customers carries cache-control: no-store", async () => {
+    const res = await withCookie(request(app).get("/api/v1/customers"), exec1Cookie);
+    expect(res.status).toBe(200);
+    expect(res.headers["cache-control"]).toBe("no-store");
+  });
+});
+
+describe("P18 hardening: Idempotency-Key reuse across endpoints", () => {
+  it("rejects the same key on a different endpoint with 409 CONFLICT and does not create a record", async () => {
+    const key = "cross-endpoint-reuse-key";
+    const first = await withCookie(request(app).post("/api/v1/customers"), exec1Cookie)
+      .set("Idempotency-Key", key)
+      .send(customerBody({ name: "Idem Cross Co", mobile: "9876999002" }));
+    expect(first.status).toBe(201);
+
+    const rowBefore = await prisma.idempotencyKey.findUniqueOrThrow({
+      where: { userId_key: { userId: exec1Id, key } },
+    });
+
+    const cross = await withCookie(request(app).post("/api/v1/visits"), exec1Cookie)
+      .set("Idempotency-Key", key)
+      .send({
+        placeName: "Should Not Exist",
+        lat: "28.4089123",
+        lng: "77.3177894",
+        checkedInAt: "2026-12-01T10:00:00.000Z",
+      });
+    expect(cross.status).toBe(409);
+    expect(cross.body.error).toEqual({
+      code: "CONFLICT",
+      message: "Idempotency-Key was already used for a different request",
+    });
+    expect(await prisma.visit.count({ where: { placeName: "Should Not Exist" } })).toBe(0);
+
+    const rowAfter = await prisma.idempotencyKey.findUniqueOrThrow({
+      where: { userId_key: { userId: exec1Id, key } },
+    });
+    expect(rowAfter).toEqual(rowBefore);
+
+    const replay = await withCookie(request(app).post("/api/v1/customers"), exec1Cookie)
+      .set("Idempotency-Key", key)
+      .send(customerBody({ name: "Idem Cross Co", mobile: "9876999002" }));
+    expect(replay.status).toBe(201);
+    expect(replay.body.id).toBe(first.body.id);
+  });
+});

@@ -1856,3 +1856,105 @@ describe("Ledger integration", () => {
     expect(scopeCheck.status).toBe(404);
   });
 });
+
+describe("P1 hardening: proforma row locks", () => {
+  it("two concurrent issues on the same DRAFT yield [200, 409] with one PI number, audit and share token", async () => {
+    const draft = await createDraft(exec1Cookie);
+    expect(draft.status).toBe(201);
+    const id = draft.body.id as string;
+    const fy = fiscalYearFor(new Date(), 4);
+    const before = await currentCounter();
+
+    const [a, b] = await Promise.all([
+      issueProforma(exec1Cookie, id),
+      issueProforma(exec1Cookie, id),
+    ]);
+    expect([a.status, b.status].sort((x, y) => x - y)).toEqual([200, 409]);
+    const winner = a.status === 200 ? a : b;
+    const loser = a.status === 200 ? b : a;
+    expect(winner.body.status).toBe("ISSUED");
+    expect(loser.body.error.code).toBe("CONFLICT");
+    expect(loser.body.error.message).toBe("Only draft proformas can be issued");
+    expect(winner.body.piNo).toMatch(/^EA\/PI\//);
+    expect(winner.body.shareToken).toHaveLength(43);
+
+    expect(await currentCounter()).toBe(before + 1);
+    const audits = await prisma.auditLog.findMany({
+      where: { action: "pi.issued", entityId: id },
+    });
+    expect(audits).toHaveLength(1);
+    const stored = await prisma.proforma.findUniqueOrThrow({ where: { id } });
+    expect(stored.piNo).toBe(winner.body.piNo);
+    expect(stored.shareToken).toBe(winner.body.shareToken);
+    expect(stored.fiscalYear).toBe(fy);
+  });
+
+  it("revise vs dispatch race yields one 200 and one 409, with dispatch and revision consistent", async () => {
+    const adminCookie = await login(ADMIN_EMAIL, ADMIN_PASSWORD);
+    const issued = await createIssued(exec1Cookie, {
+      dispatchRule: "CREDIT",
+      requiredAdvancePct: null,
+    });
+    expect(issued.status).toBe(200);
+    const id = issued.body.id as string;
+
+    let releaseLock!: () => void;
+    const lockReleased = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    let markLocked!: () => void;
+    const lockReady = new Promise<void>((resolve) => {
+      markLocked = resolve;
+    });
+    const lockTx = prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM proformas WHERE id = ${id} FOR UPDATE`;
+      markLocked();
+      await lockReleased;
+    });
+    await lockReady;
+
+    const dispatchPromise = withCookie(
+      request(app).post(`/api/v1/proformas/${id}/dispatch`),
+      adminCookie,
+    )
+      .send({
+        dispatchedAt: "2026-12-20T10:00:00.000Z",
+        dispatchRef: "RACE-DISP-1",
+      })
+      .then((res) => res);
+    await new Promise((r) => setTimeout(r, 100));
+    const revisePromise = withCookie(
+      request(app).post(`/api/v1/proformas/${id}/revise`),
+      exec1Cookie,
+    )
+      .send({ reason: "concurrent revise" })
+      .then((res) => res);
+    await new Promise((r) => setTimeout(r, 100));
+    releaseLock();
+    await lockTx;
+
+    const [dispatchRes, reviseRes] = await Promise.all([dispatchPromise, revisePromise]);
+    const statuses = [dispatchRes.status, reviseRes.status].sort((x, y) => x - y);
+    expect(statuses).toEqual([200, 409]);
+    expect(dispatchRes.status).toBe(200);
+    expect(reviseRes.status).toBe(409);
+    expect(reviseRes.body.error.code).toBe("CONFLICT");
+
+    const stored = await prisma.proforma.findUniqueOrThrow({
+      where: { id },
+      include: { dispatch: true, revisions: true },
+    });
+    expect(stored.revisionNo).toBe(0);
+    expect(stored.revisions).toHaveLength(0);
+    expect(stored.dispatch?.dispatchRef).toBe("RACE-DISP-1");
+  });
+});
+
+describe("P11 hardening: text field caps", () => {
+  it("rejects proforma notes longer than 4000 characters with 400 VALIDATION_ERROR", async () => {
+    const res = await createDraft(exec1Cookie, { notes: "x".repeat(70_000) });
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe("VALIDATION_ERROR");
+    expect(res.body.error.details.notes).toBeDefined();
+  });
+});

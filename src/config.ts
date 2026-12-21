@@ -152,6 +152,22 @@ export function parseConfig(raw: RawEnv): ParsedConfig {
     throw new Error("Invalid environment configuration: CRON_SECRET is still a placeholder value");
   }
 
+  const revalidateSecret = env.REVALIDATE_SECRET?.trim()
+    ? env.REVALIDATE_SECRET.trim()
+    : undefined;
+  if (revalidateSecret !== undefined && revalidateSecret.length < 32) {
+    throw new Error(
+      "Invalid environment configuration: REVALIDATE_SECRET must be at least 32 characters when set",
+    );
+  }
+  if (
+    isProduction &&
+    revalidateSecret !== undefined &&
+    PLACEHOLDER_PATTERN.test(revalidateSecret)
+  ) {
+    throw new Error("Invalid environment configuration: REVALIDATE_SECRET is still a placeholder value");
+  }
+
   const turnstileKey = env.TURNSTILE_SECRET_KEY?.trim()
     ? env.TURNSTILE_SECRET_KEY.trim()
     : undefined;
@@ -184,11 +200,19 @@ export function parseConfig(raw: RawEnv): ParsedConfig {
     GLOBAL_RATE_LIMIT_PER_MIN = n;
   }
 
+  const trustProxy = parseTrustProxy(env.TRUST_PROXY);
+  if (isProduction && trustProxy === true) {
+    throw new Error(
+      "Invalid environment configuration: TRUST_PROXY=true is unsafe in production; use a hop count or subnet/address string",
+    );
+  }
+
   return {
     ...env,
+    REVALIDATE_SECRET: revalidateSecret,
     TURNSTILE_SECRET_KEY: turnstileKey,
     APP_ORIGIN,
-    TRUST_PROXY: parseTrustProxy(env.TRUST_PROXY),
+    TRUST_PROXY: trustProxy,
     RATE_LIMIT_DISABLED,
     GLOBAL_RATE_LIMIT_PER_MIN,
     // Cookie Secure is driven by APP_ORIGIN, never by the shell's NODE_ENV.

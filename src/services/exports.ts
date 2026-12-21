@@ -16,7 +16,11 @@ export function isExportResource(value: string): value is ExportResource {
 
 export function escapeCsvField(value: unknown): string {
   if (value === null || value === undefined) return "";
-  const text = typeof value === "string" ? value : String(value);
+  let text = typeof value === "string" ? value : String(value);
+  // Neutralise spreadsheet formula injection before RFC-4180 quoting.
+  if (/^[=+\-@\t\r]/.test(text)) {
+    text = `'${text}`;
+  }
   if (/[",\r\n]/.test(text)) {
     return `"${text.replace(/"/g, '""')}"`;
   }

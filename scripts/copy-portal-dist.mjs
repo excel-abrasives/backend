@@ -12,6 +12,9 @@
 // and rolldown's native binding fails to map ("failed to map segment from
 // shared object"). staff-portal CI builds on GitHub runners and force-pushes
 // dist to the `portal-dist` branch; this script only downloads static files.
+//
+// Deploy note: pin PORTAL_DIST_REF to a commit SHA in production so the
+// downloaded portal bundle is immutable and auditable.
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,9 +26,57 @@ const backendDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = resolve(backendDir, "dist", "public");
 const siblingDist = resolve(backendDir, "..", "web-portal", "dist");
 
-const PORTAL_REPO = "excel-abrasives/staff-portal";
-const PORTAL_DIST_REF = process.env.PORTAL_DIST_REF || "portal-dist";
-const ARCHIVE_URL = `https://github.com/${PORTAL_REPO}/archive/refs/heads/${PORTAL_DIST_REF}.tar.gz`;
+export const PORTAL_REPO = "excel-abrasives/staff-portal";
+export const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024;
+
+function toLines(value) {
+  const lines = Array.isArray(value) ? value : String(value).split(/\r?\n/);
+  return lines.map((line) => String(line).replace(/\r$/, "")).filter((line) => line.length > 0);
+}
+
+export function validateTarPaths(entries) {
+  for (const entry of toLines(entries)) {
+    if (entry.startsWith("/")) {
+      throw new Error(`unsafe portal dist archive entry (absolute path): ${entry}`);
+    }
+    if (entry.split("/").includes("..")) {
+      throw new Error(`unsafe portal dist archive entry (path traversal): ${entry}`);
+    }
+  }
+}
+
+export function validateTarTypeLines(lines) {
+  for (const line of toLines(lines)) {
+    const type = line[0];
+    if (type !== "-" && type !== "d") {
+      throw new Error(`unsafe portal dist archive entry type "${type}": ${line}`);
+    }
+  }
+}
+
+const VERBOSE_LINE_RE = /^[-dlhbcps?][rwxstST-]{9}\s/;
+
+/** Validate tar listings (plain names + verbose type listing) before any extraction. */
+export function validateTarListing(paths, typeLines) {
+  if (typeLines === undefined) {
+    const lines = toLines(paths);
+    const verboseLines = lines.filter((line) => VERBOSE_LINE_RE.test(line));
+    if (verboseLines.length > 0) {
+      validateTarTypeLines(verboseLines);
+      return;
+    }
+  }
+  validateTarPaths(paths);
+  if (typeLines !== undefined) validateTarTypeLines(typeLines);
+}
+
+export function archiveUrlForRef(ref) {
+  // A commit SHA uses the direct /archive/<sha>.tar.gz form; branch refs use refs/heads.
+  if (/^[0-9a-f]{7,40}$/i.test(ref)) {
+    return `https://github.com/${PORTAL_REPO}/archive/${ref}.tar.gz`;
+  }
+  return `https://github.com/${PORTAL_REPO}/archive/refs/heads/${encodeURIComponent(ref)}.tar.gz`;
+}
 
 function copyPortal(distDir) {
   rmSync(outDir, { recursive: true, force: true });
@@ -35,29 +86,52 @@ function copyPortal(distDir) {
 }
 
 async function fetchPublishedDist() {
+  const ref = process.env.PORTAL_DIST_REF || "portal-dist";
+  const archiveUrl = archiveUrlForRef(ref);
   const workDir = mkdtempSync(join(tmpdir(), "ea-portal-"));
-  console.log(`[portal] sibling build not found; downloading ${ARCHIVE_URL}`);
+  console.log(`[portal] sibling build not found; downloading ${archiveUrl} (ref: ${ref})`);
   try {
-    const res = await fetch(ARCHIVE_URL, { redirect: "follow" });
+    const res = await fetch(archiveUrl, { redirect: "follow" });
     if (!res.ok) {
       throw new Error(
-        `portal dist download failed: HTTP ${res.status} (${ARCHIVE_URL}). ` +
-          `Check the staff-portal CI publish-dist job ran for the ${PORTAL_DIST_REF} branch.`,
+        `portal dist download failed: HTTP ${res.status} (${archiveUrl}). ` +
+          `Check the staff-portal CI publish-dist job ran for ref ${ref}.`,
+      );
+    }
+    const contentLength = Number(res.headers.get("content-length") ?? "");
+    if (Number.isFinite(contentLength) && contentLength > MAX_ARCHIVE_BYTES) {
+      throw new Error(
+        `portal dist archive exceeds the 50 MB size limit (${contentLength} bytes)`,
+      );
+    }
+    const archive = Buffer.from(await res.arrayBuffer());
+    if (archive.length > MAX_ARCHIVE_BYTES) {
+      throw new Error(
+        `portal dist archive exceeds the 50 MB size limit (${archive.length} bytes)`,
       );
     }
     const tarPath = join(workDir, "portal-dist.tar.gz");
-    writeFileSync(tarPath, Buffer.from(await res.arrayBuffer()));
+    writeFileSync(tarPath, archive);
+
+    // Validate every entry before extracting anything.
+    const paths = execFileSync("tar", ["-tzf", tarPath], { encoding: "utf8" });
+    const verbose = execFileSync("tar", ["-tvzf", tarPath], { encoding: "utf8" });
+    validateTarListing(paths, verbose);
 
     const srcDir = join(workDir, "src");
     mkdirSync(srcDir);
-    execFileSync("tar", ["-xzf", tarPath, "-C", srcDir], { stdio: "inherit" });
+    execFileSync(
+      "tar",
+      ["-xzf", tarPath, "-C", srcDir, "--no-same-owner", "--no-same-permissions"],
+      { stdio: "inherit" },
+    );
     const entries = readdirSync(srcDir);
     if (entries.length !== 1) {
       throw new Error(`unexpected portal dist archive layout: ${entries.join(", ")}`);
     }
     const distDir = join(srcDir, entries[0]);
     if (!existsSync(join(distDir, "index.html"))) {
-      throw new Error(`portal dist archive (${PORTAL_DIST_REF}) has no index.html at its root`);
+      throw new Error(`portal dist archive (${ref}) has no index.html at its root`);
     }
     copyPortal(distDir);
   } finally {
@@ -65,8 +139,18 @@ async function fetchPublishedDist() {
   }
 }
 
-if (existsSync(join(siblingDist, "index.html"))) {
-  copyPortal(siblingDist);
-} else {
-  await fetchPublishedDist();
+export async function main() {
+  if (existsSync(join(siblingDist, "index.html"))) {
+    copyPortal(siblingDist);
+  } else {
+    await fetchPublishedDist();
+  }
+}
+
+const isMain =
+  typeof process.argv[1] === "string" &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMain) {
+  await main();
 }

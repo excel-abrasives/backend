@@ -158,3 +158,56 @@ describe("config rate limits", () => {
     );
   });
 });
+
+describe("config TRUST_PROXY production safety", () => {
+  it("rejects TRUST_PROXY=true in production but allows false/integer/subnet", () => {
+    const prod = {
+      NODE_ENV: "production",
+      APP_ORIGIN: "https://portal.example.com",
+      CRON_SECRET: "c".repeat(40),
+      TURNSTILE_SECRET_KEY: "turnstile-prod-key",
+    };
+    expect(() => parseConfig(baseEnv({ ...prod, TRUST_PROXY: "true" }))).toThrow(
+      /TRUST_PROXY=true is unsafe in production; use a hop count or subnet\/address string/,
+    );
+    expect(parseConfig(baseEnv({ ...prod, TRUST_PROXY: "false" })).TRUST_PROXY).toBe(false);
+    expect(parseConfig(baseEnv({ ...prod, TRUST_PROXY: "2" })).TRUST_PROXY).toBe(2);
+    expect(
+      parseConfig(baseEnv({ ...prod, TRUST_PROXY: "10.0.0.0/8" })).TRUST_PROXY,
+    ).toBe("10.0.0.0/8");
+  });
+});
+
+describe("config REVALIDATE_SECRET", () => {
+  it("is optional, trimmed, >=32 chars when set, and rejects placeholders in production", () => {
+    expect(parseConfig(baseEnv()).REVALIDATE_SECRET).toBeUndefined();
+    expect(parseConfig(baseEnv({ REVALIDATE_SECRET: "   " })).REVALIDATE_SECRET).toBeUndefined();
+    expect(() => parseConfig(baseEnv({ REVALIDATE_SECRET: "short" }))).toThrow(
+      /REVALIDATE_SECRET must be at least 32 characters/,
+    );
+    const secret = "r".repeat(32);
+    expect(parseConfig(baseEnv({ REVALIDATE_SECRET: `  ${secret}  ` })).REVALIDATE_SECRET).toBe(
+      secret,
+    );
+    // Placeholders are tolerated outside production.
+    expect(
+      parseConfig(baseEnv({ REVALIDATE_SECRET: "replace-with-32-plus-random-bytes" }))
+        .REVALIDATE_SECRET,
+    ).toBe("replace-with-32-plus-random-bytes");
+
+    const prod = {
+      NODE_ENV: "production",
+      APP_ORIGIN: "https://portal.example.com",
+      CRON_SECRET: "c".repeat(40),
+      TURNSTILE_SECRET_KEY: "turnstile-prod-key",
+    };
+    expect(() =>
+      parseConfig(
+        baseEnv({ ...prod, REVALIDATE_SECRET: "replace-with-32-plus-random-bytes" }),
+      ),
+    ).toThrow(/REVALIDATE_SECRET is still a placeholder/);
+    expect(parseConfig(baseEnv({ ...prod, REVALIDATE_SECRET: secret })).REVALIDATE_SECRET).toBe(
+      secret,
+    );
+  });
+});

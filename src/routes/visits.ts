@@ -6,10 +6,12 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
 import { forbidden, notFound, payloadTooLarge, validationError } from "../lib/errors.js";
+import { getImageMeta } from "../lib/imageMeta.js";
 import { param } from "../lib/http.js";
 import { validateDecimalInput, type DecimalInputOptions } from "../lib/money.js";
 import { newId } from "../lib/ulid.js";
 import { authenticate, canViewAllVisits } from "../middleware/auth.js";
+import type { AppLimiters } from "../middleware/rateLimit.js";
 import { withIdempotency } from "../middleware/idempotency.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
 import { audit } from "../services/audit.js";
@@ -194,8 +196,11 @@ function isJpegBuffer(buffer: Buffer): boolean {
   );
 }
 
-export function createVisitsRouter(): Router {
+const passThrough: RequestHandler = (_req, _res, next) => next();
+
+export function createVisitsRouter(limiters: AppLimiters | null = null): Router {
   const router = Router();
+  const uploadLimiter = limiters?.uploads ?? passThrough;
   router.use(authenticate());
 
   // ------------------------------------------------------------------ list
@@ -440,7 +445,7 @@ export function createVisitsRouter(): Router {
   });
 
   // ------------------------------------------------------------------ photo upload
-  router.post("/:id/photos", singlePhoto, async (req, res, next) => {
+  router.post("/:id/photos", uploadLimiter, singlePhoto, async (req, res, next) => {
     try {
       const visitId = param(req, "id");
       const auth = req.auth!;
@@ -468,6 +473,23 @@ export function createVisitsRouter(): Router {
         throw validationError("Validation failed", { _root: "Expected form fields" });
       }
       const fields = parseOrThrow(photoFieldsSchema, rawBody);
+
+      const meta = getImageMeta(buffer);
+      if (!meta || meta.type !== "jpg") {
+        throw validationError("Validation failed", {
+          file: "Only JPEG images are allowed",
+        });
+      }
+      const dimensionDetails: Record<string, string> = {};
+      if (meta.width !== fields.width) {
+        dimensionDetails.width = "Does not match image dimensions";
+      }
+      if (meta.height !== fields.height) {
+        dimensionDetails.height = "Does not match image dimensions";
+      }
+      if (Object.keys(dimensionDetails).length > 0) {
+        throw validationError("Validation failed", dimensionDetails);
+      }
 
       const result = await withIdempotency<VisitPhotoResponse>({
         req,
@@ -506,8 +528,8 @@ export function createVisitsRouter(): Router {
               lng: fields.lng,
               accuracyM: fields.accuracyM ?? null,
               deviceId: fields.deviceId,
-              width: fields.width,
-              height: fields.height,
+              width: meta.width,
+              height: meta.height,
               bytes,
               sha256,
               receivedAt,

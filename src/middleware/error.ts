@@ -30,6 +30,8 @@ function prismaError(code: string): AppError | null {
     case "P2003":
       return new AppError("CONFLICT", 409, "Related record constraint");
     case "P2023":
+    case "P2000":
+    case "P2020":
       return new AppError("VALIDATION_ERROR", 400, "Invalid request");
     default:
       return null;

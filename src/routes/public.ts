@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import { config } from "../config.js";
 import { prisma } from "../db.js";
 import { conflict, notFound, validationError } from "../lib/errors.js";
+import { todayIstDate } from "../lib/dates.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
 import { formatMoney } from "../lib/money.js";
 import { param } from "../lib/http.js";
@@ -93,7 +94,7 @@ const enquirySchema = z
     phone: z.string().trim().min(3).max(20),
     email: z.string().trim().max(190).optional(),
     productId: z.string().trim().max(26).optional(),
-    message: z.string().trim().min(1).max(5000),
+    message: z.string().trim().min(1).max(4000),
     sourcePage: z.string().trim().max(255).optional(),
     turnstileToken: z.string().max(2048).optional(),
     website: z.string().max(255).optional(),
@@ -132,12 +133,6 @@ function amountDueFor(
   }
   const due = new Prisma.Decimal(total).minus(approved);
   return due.gt(0) ? due : new Prisma.Decimal(0);
-}
-
-/** Today's calendar date in IST, stored as UTC midnight for a `@db.Date` column. */
-function todayIstDate(): Date {
-  const ist = new Date(Date.now() + 5.5 * 3600_000);
-  return new Date(`${ist.toISOString().slice(0, 10)}T00:00:00.000Z`);
 }
 
 function emailLogger(req: Request): EmailLogger | undefined {

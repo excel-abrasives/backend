@@ -1,10 +1,11 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { Router, type NextFunction, type Request, type Response } from "express";
+import { Router, type NextFunction, type Request, type RequestHandler, type Response } from "express";
 import { Prisma } from "@prisma/client";
 import { config } from "../config.js";
 import { prisma } from "../db.js";
 import { unauthenticated } from "../lib/errors.js";
 import { formatMoney } from "../lib/money.js";
+import type { AppLimiters } from "../middleware/rateLimit.js";
 import { audit } from "../services/audit.js";
 import { sendDigestEmail, type DigestCounts } from "../services/email.js";
 import { createNotifications } from "../services/notifications.js";
@@ -133,8 +134,11 @@ async function clubCounts(now: Date): Promise<DigestCounts> {
   };
 }
 
-export function createCronRouter(): Router {
+const passThrough: RequestHandler = (_req, _res, next) => next();
+
+export function createCronRouter(limiters: AppLimiters | null = null): Router {
   const router = Router();
+  router.use(limiters?.cron ?? passThrough);
   router.use(requireCronSecret);
 
   // ------------------------------------------------------------------ overdue

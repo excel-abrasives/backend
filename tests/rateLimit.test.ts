@@ -179,3 +179,75 @@ describe("rate limiting: fixed small limits (per-IP window isolation)", () => {
     expect(second.body.error.code).toBe("RATE_LIMITED");
   });
 });
+
+describe("P13 hardening: change-password and cron limiter", () => {
+  it("change-password limiter: 2/min per IP then 429 contract shape", async () => {
+    const tinyApp = createApp({
+      rateLimits: {
+        portalLoginPerMin: 100,
+        appLoginPerMin: 100,
+        accountFailedLimit: 100,
+        refreshPerMin: 100,
+        globalPerMin: 1000,
+        changePasswordPerMin: 2,
+      },
+    });
+    const login = await request(tinyApp)
+      .post("/api/v1/auth/login")
+      .set("X-Requested-With", "fetch")
+      .set("Origin", ORIGIN)
+      .send({ email: APP_B_EMAIL, password: PORTAL_B_PASSWORD });
+    expect(login.status).toBe(200);
+    const raw = login.headers["set-cookie"];
+    const cookie = (Array.isArray(raw) ? raw : [raw])
+      .find((c) => typeof c === "string" && c.startsWith("ea_session="))!
+      .split(";")[0]!;
+
+    for (let i = 0; i < 2; i++) {
+      const res = await request(tinyApp)
+        .post("/api/v1/auth/change-password")
+        .set("Cookie", cookie)
+        .set("X-Requested-With", "fetch")
+        .set("Origin", ORIGIN)
+        .send({});
+      expect(res.status).toBe(400);
+    }
+    const third = await request(tinyApp)
+      .post("/api/v1/auth/change-password")
+      .set("Cookie", cookie)
+      .set("X-Requested-With", "fetch")
+      .set("Origin", ORIGIN)
+      .send({});
+    expect(third.status).toBe(429);
+    expect(third.body).toEqual({
+      error: {
+        code: "RATE_LIMITED",
+        message: "Too many password change attempts. Try again later.",
+      },
+    });
+    expect(third.body.error.details).toBeUndefined();
+  });
+
+  it("cron limiter: 2/min per IP then 429 contract shape before secret check", async () => {
+    const tinyApp = createApp({
+      rateLimits: {
+        portalLoginPerMin: 100,
+        appLoginPerMin: 100,
+        accountFailedLimit: 100,
+        refreshPerMin: 100,
+        globalPerMin: 1000,
+        cronPerMin: 2,
+      },
+    });
+    for (let i = 0; i < 2; i++) {
+      const res = await request(tinyApp).post("/api/v1/cron/overdue");
+      expect(res.status).toBe(401);
+    }
+    const third = await request(tinyApp).post("/api/v1/cron/overdue");
+    expect(third.status).toBe(429);
+    expect(third.body).toEqual({
+      error: { code: "RATE_LIMITED", message: "Too many requests. Try again later." },
+    });
+    expect(third.body.error.details).toBeUndefined();
+  });
+});
