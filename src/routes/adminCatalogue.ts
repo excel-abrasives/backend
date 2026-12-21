@@ -19,6 +19,7 @@ import {
   serializeVariant,
   variantDetailInclude,
 } from "../services/catalogue.js";
+import { scheduleRevalidate } from "../services/revalidate.js";
 
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -536,6 +537,7 @@ export function createAdminCatalogueRouter(): Router {
       });
 
       res.status(201).json(serializeAdminProductDetail(product));
+      void scheduleRevalidate([`product:${product.slug}`]);
     } catch (err) {
       next(err);
     }
@@ -651,6 +653,7 @@ export function createAdminCatalogueRouter(): Router {
       });
 
       res.status(200).json(serializeAdminProductDetail(product));
+      void scheduleRevalidate([`product:${product.slug}`]);
     } catch (err) {
       next(err);
     }
@@ -682,6 +685,7 @@ export function createAdminCatalogueRouter(): Router {
           },
           tx,
         );
+        void scheduleRevalidate([`product:${existing.slug}`]);
       });
       res.status(204).send();
     } catch (err) {

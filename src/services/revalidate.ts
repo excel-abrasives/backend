@@ -11,6 +11,7 @@ export interface RevalidateDeps {
   publicSiteUrl?: string;
   secret?: string;
   log?: RevalidateLogger;
+  maxRetries?: number;
 }
 
 const defaultLog: RevalidateLogger = pino({
@@ -18,6 +19,8 @@ const defaultLog: RevalidateLogger = pino({
 });
 
 const MUTATION_METHODS = new Set(["POST", "PATCH", "PUT", "DELETE"]);
+
+const DEFAULT_MAX_RETRIES = 2;
 
 function matchesPrefix(path: string, prefix: string): boolean {
   return path === prefix || path.startsWith(`${prefix}/`);
@@ -59,36 +62,60 @@ export function tagsForMutationPath(rawPath: string): string[] {
 /**
  * Best-effort POST to the public site's revalidation endpoint.
  * Never throws: disabled when url/secret missing or tags empty; failures log at warn.
+ * Retries on non-2xx / network errors up to maxRetries times with short backoff.
  */
 export async function notifyPublicSite(tags: string[], deps: RevalidateDeps = {}): Promise<void> {
   const log = deps.log ?? defaultLog;
   const baseUrl = (deps.publicSiteUrl ?? config.PUBLIC_SITE_URL ?? "").trim();
   const secret = (deps.secret ?? config.REVALIDATE_SECRET ?? "").trim();
+  const maxRetries = deps.maxRetries ?? DEFAULT_MAX_RETRIES;
 
-  if (!baseUrl || !secret || tags.length === 0) return;
+  if (!baseUrl || !secret || tags.length === 0) {
+    log.warn(
+      { missingUrl: !baseUrl, missingSecret: !secret, tagCount: tags.length },
+      "public site revalidation disabled: PUBLIC_SITE_URL or REVALIDATE_SECRET not set",
+    );
+    return;
+  }
 
   const url = `${baseUrl.replace(/\/+$/, "")}/api/revalidate`;
   const fetchFn = deps.fetch ?? globalThis.fetch;
 
-  try {
-    const res = await fetchFn(url, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json",
-        "x-revalidate-secret": secret,
-      },
-      body: JSON.stringify({ tags }),
-      signal: AbortSignal.timeout(2500),
-    });
-    const ok = (res as { ok?: boolean }).ok;
-    const status = (res as { status?: number }).status;
-    if (ok === false || (typeof status === "number" && (status < 200 || status >= 300))) {
-      log.warn({ status }, "public site revalidate failed");
+  let lastError: unknown = null;
+  let lastStatus: number | undefined;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      const res = await fetchFn(url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+          "x-revalidate-secret": secret,
+        },
+        body: JSON.stringify({ tags }),
+        signal: AbortSignal.timeout(2500),
+      });
+      const ok = (res as { ok?: boolean }).ok;
+      const status = (res as { status?: number }).status;
+      lastStatus = status;
+      if (ok === true && typeof status === "number" && status >= 200 && status < 300) {
+        return;
+      }
+      lastError = new Error(`HTTP ${status}`);
+    } catch (err) {
+      lastError = err;
     }
-  } catch (err) {
-    log.warn({ err }, "public site revalidate request failed");
+
+    if (attempt < maxRetries) {
+      await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+    }
   }
+
+  log.warn(
+    { status: lastStatus, err: lastError, attempts: maxRetries + 1, tags },
+    "public site revalidate failed after retries",
+  );
 }
 
 /** Fire-and-forget trigger for a set of tags. */

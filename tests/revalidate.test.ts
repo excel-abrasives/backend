@@ -87,7 +87,7 @@ describe("notifyPublicSite", () => {
     expect(warns).toHaveLength(0);
   });
 
-  it("skips when url, secret or tags are missing", async () => {
+  it("warns and skips when url, secret or tags are missing", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
     const { log, warns } = captureLogger();
     const base = { fetch: fetchMock as unknown as typeof fetch, log };
@@ -98,10 +98,11 @@ describe("notifyPublicSite", () => {
     await notifyPublicSite([], { ...base, publicSiteUrl: "https://www.example.com", secret: "s3cret" });
 
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(warns).toHaveLength(0);
+    expect(warns).toHaveLength(4);
+    expect(warns[3]![1]).toBe("public site revalidation disabled: PUBLIC_SITE_URL or REVALIDATE_SECRET not set");
   });
 
-  it("logs a warn and resolves on non-2xx responses", async () => {
+  it("logs a warn and resolves on non-2xx responses after retries", async () => {
     const fetchMock = vi.fn(async () => new Response("nope", { status: 503 }));
     const { log, warns } = captureLogger();
     await expect(
@@ -113,11 +114,11 @@ describe("notifyPublicSite", () => {
       }),
     ).resolves.toBeUndefined();
     expect(warns).toHaveLength(1);
-    expect(warns[0]![0]).toMatchObject({ status: 503 });
-    expect(warns[0]![1]).toBe("public site revalidate failed");
+    expect(warns[0]![0]).toMatchObject({ status: 503, attempts: 3 });
+    expect(warns[0]![1]).toBe("public site revalidate failed after retries");
   });
 
-  it("logs a warn and resolves when fetch rejects", async () => {
+  it("logs a warn and resolves when fetch rejects after retries", async () => {
     const fetchMock = vi.fn(async () => {
       throw new Error("network down");
     });
@@ -131,8 +132,8 @@ describe("notifyPublicSite", () => {
       }),
     ).resolves.toBeUndefined();
     expect(warns).toHaveLength(1);
-    expect(warns[0]![0]).toMatchObject({ err: expect.any(Error) });
-    expect(warns[0]![1]).toBe("public site revalidate request failed");
+    expect(warns[0]![0]).toMatchObject({ err: expect.any(Error), attempts: 3 });
+    expect(warns[0]![1]).toBe("public site revalidate failed after retries");
   });
 });
 
