@@ -148,7 +148,7 @@ export interface ProformaEmailInput {
   amountDue: string;
   shareUrl: string;
   notes?: string | null;
-  attachments: ProformaEmailAttachment[];
+  attachments?: ProformaEmailAttachment[];
 }
 
 export interface ProformaEmailDeps {
@@ -180,7 +180,7 @@ function buildProformaEmailText(input: ProformaEmailInput): string {
 }
 
 /**
- * Best-effort proforma share email via Resend, with PDF + QR attachments.
+ * Best-effort proforma share email via Resend, with optional QR image attachment.
  * Never throws: missing config logs a skip, network/API failures are logged and swallowed.
  */
 export async function sendProformaEmail(
@@ -199,7 +199,7 @@ export async function sendProformaEmail(
   const fetchFn = deps.fetch ?? globalThis.fetch;
   const subject = `Proforma Invoice ${input.piNo} from ${input.companyName}`;
   const text = buildProformaEmailText(input);
-  const attachments = input.attachments.map((attachment) => ({
+  const attachments = (input.attachments ?? []).map((attachment) => ({
     filename: attachment.filename,
     content: attachment.content.toString("base64"),
   }));
@@ -216,7 +216,7 @@ export async function sendProformaEmail(
         to: [input.customerEmail],
         subject,
         text,
-        attachments,
+        ...(attachments.length > 0 ? { attachments } : {}),
       }),
       signal: AbortSignal.timeout(10_000),
     });

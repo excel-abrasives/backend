@@ -19,11 +19,9 @@ import {
 } from "../services/catalogue.js";
 import { sendEnquiryEmail, type EmailLogger } from "../services/email.js";
 import { notifyPaymentClaimRaised } from "../services/notifications.js";
-import { generateProformaPdf } from "../services/pdf.js";
-import { computePaid, proformaDetailInclude } from "../services/proformas.js";
+import { computePaid, formatQty } from "../services/proformas.js";
 import { pushToUsers } from "../services/push.js";
 import { getSettings } from "../services/settings.js";
-import { getFile, putFile } from "../services/storage.js";
 import { verifyTurnstileToken, type TurnstileVerifyFn } from "../services/turnstile.js";
 import { buildUpiUri, generateQrDataUrl } from "../services/upi.js";
 
@@ -140,10 +138,6 @@ function amountDueFor(
 function todayIstDate(): Date {
   const ist = new Date(Date.now() + 5.5 * 3600_000);
   return new Date(`${ist.toISOString().slice(0, 10)}T00:00:00.000Z`);
-}
-
-function pdfKey(proformaId: string, revisionNo: number): string {
-  return `pi/${proformaId}/rev-${revisionNo}.pdf`;
 }
 
 function emailLogger(req: Request): EmailLogger | undefined {
@@ -679,43 +673,70 @@ export function createPublicRouter(
     },
   );
 
-  router.get("/pay/:shareToken/pi.pdf", publicPayLimiter, async (req, res, next) => {
+  router.get("/pay/:shareToken/pi", publicPayLimiter, async (req, res, next) => {
     try {
       const shareToken = param(req, "shareToken");
       const proforma = await prisma.proforma.findUnique({
         where: { shareToken },
-        select: { id: true, status: true, revisionNo: true, piNo: true },
+        include: {
+          customer: {
+            select: {
+              name: true,
+              contactPerson: true,
+              mobile: true,
+              email: true,
+              billingAddress: true,
+              gstin: true,
+              stateCode: true,
+            },
+          },
+          items: { orderBy: [{ sortIndex: "asc" }, { id: "asc" }] },
+        },
       });
-      if (!proforma) throw notFound();
-      if (proforma.status !== "ISSUED") throw notFound();
+      if (!proforma || proforma.status !== "ISSUED") throw notFound();
 
-      const key = pdfKey(proforma.id, proforma.revisionNo);
-      let data: Buffer | null = null;
-      const file = await getFile(key);
-      if (file) {
-        data = file.data;
-      } else {
-        const row = await prisma.proforma.findUnique({
-          where: { id: proforma.id },
-          include: proformaDetailInclude,
-        });
-        if (!row) throw notFound();
-        const settings = await getSettings();
-        const buffer = await generateProformaPdf({
-          company: settings.company,
-          customer: row.customer,
-          proforma: row,
-          items: row.items,
-        });
-        await putFile({ key, data: buffer, contentType: "application/pdf" });
-        data = buffer;
-      }
+      const settings = await getSettings();
+      const company = settings.company;
+      const contact = settings.contact;
 
-      const filename = `${(proforma.piNo ?? "proforma").replaceAll("/", "-")}.pdf`;
-      res.setHeader("Content-Type", "application/pdf");
-      res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
-      res.setHeader("Cache-Control", "private, no-store");
-      res.status(200).send(data);
+      res.status(200).json({
+        company: {
+          name: str(company.name),
+          legalName: str(company.legalName),
+          address: str(company.address),
+          phone: str(contact.phone) || str(company.phone),
+          email: str(contact.email) || str(company.email),
+          gstin: str(company.gstin),
+        },
+        piNo: proforma.piNo ?? "",
+        revisionNo: proforma.revisionNo,
+        issuedAt: proforma.issuedAt ? proforma.issuedAt.toISOString() : null,
+        status: proforma.status,
+        customer: {
+          name: proforma.customer.name,
+          contactPerson: proforma.customer.contactPerson,
+          mobile: proforma.customer.mobile,
+          email: proforma.customer.email,
+          billingAddress: proforma.customer.billingAddress,
+          gstin: proforma.customer.gstin,
+          stateCode: proforma.customer.stateCode,
+        },
+        items: proforma.items.map((item) => ({
+          itemName: item.itemName,
+          spec: item.spec,
+          qty: formatQty(item.qty),
+          unit: item.unit,
+          rate: formatMoney(item.rate),
+          taxPct: formatMoney(item.taxPct),
+          lineTotal: formatMoney(item.lineTotal),
+        })),
+        subtotal: formatMoney(proforma.subtotal),
+        discountTotal: formatMoney(proforma.discountTotal),
+        taxTotal: formatMoney(proforma.taxTotal),
+        total: formatMoney(proforma.total),
+        notes: proforma.notes,
+        terms: proforma.terms,
+      });
     } catch (err) {
       next(err);
     }

@@ -14,7 +14,6 @@ import { istDayRange } from "./dashboard.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STALE_DRAFT_DAYS = 30;
-const PI_FILE_RE = /^pi\/([^/]+)\/rev-(\d+)\.pdf$/;
 
 /** Constant-time comparison of the x-cron-secret header against the configured secret. */
 export function isValidCronSecret(header: unknown, expected: string | undefined): boolean {
@@ -212,34 +211,6 @@ export function createCronRouter(): Router {
       for (const key of await listFiles("visits")) {
         if (!visitKeys.has(key)) {
           await deleteFile(key);
-          orphanFilesDeleted += 1;
-        }
-      }
-
-      const piFiles = await listFiles("pi");
-      const piMatches: Array<{ key: string; proformaId: string; revisionNo: number }> = [];
-      for (const key of piFiles) {
-        const match = PI_FILE_RE.exec(key);
-        if (!match) continue;
-        piMatches.push({
-          key,
-          proformaId: match[1]!,
-          revisionNo: Number(match[2]),
-        });
-      }
-      const ids = [...new Set(piMatches.map((m) => m.proformaId))];
-      const proformas =
-        ids.length > 0
-          ? await prisma.proforma.findMany({
-              where: { id: { in: ids } },
-              select: { id: true, revisionNo: true },
-            })
-          : [];
-      const revisionById = new Map(proformas.map((p) => [p.id, p.revisionNo]));
-      for (const match of piMatches) {
-        const currentRevision = revisionById.get(match.proformaId);
-        if (currentRevision === undefined || match.revisionNo > currentRevision) {
-          await deleteFile(match.key);
           orphanFilesDeleted += 1;
         }
       }

@@ -7,7 +7,6 @@ import { config } from "../src/config.js";
 import { prisma } from "../src/db.js";
 import { newId } from "../src/lib/ulid.js";
 import { hashPassword } from "../src/services/auth.js";
-import { deleteFile } from "../src/services/storage.js";
 import { buildUpiUri } from "../src/services/upi.js";
 import { sendProformaEmail, type ProformaEmailInput } from "../src/services/email.js";
 import { resetDb } from "./db.js";
@@ -166,17 +165,6 @@ async function addPayment(input: {
 function istToday(): string {
   const ist = new Date(Date.now() + 5.5 * 3600_000);
   return ist.toISOString().slice(0, 10);
-}
-
-async function getPublicPdf(token: string): Promise<request.Response> {
-  return request(app)
-    .get(`${API}/public/pay/${token}/pi.pdf`)
-    .buffer(true)
-    .parse((response, callback) => {
-      const chunks: Buffer[] = [];
-      response.on("data", (chunk: Buffer) => chunks.push(chunk));
-      response.on("end", () => callback(null, Buffer.concat(chunks)));
-    });
 }
 
 beforeAll(async () => {
@@ -599,38 +587,108 @@ describe("public pay rate limiters", () => {
       error: { code: "RATE_LIMITED", message: "Too many payment reports. Try again later." },
     });
   });
+
+  it("payPerMin=2: third public PI data GET from same IP is 429 RATE_LIMITED", async () => {
+    const issued = await createIssuedProforma(exec1Cookie);
+    const limitedApp = createApp({
+      rateLimits: { payPerMin: 2, globalPerMin: 1000 },
+    });
+    const url = `${API}/public/pay/${issued.body.shareToken}/pi`;
+    expect((await request(limitedApp).get(url)).status).toBe(200);
+    expect((await request(limitedApp).get(url)).status).toBe(200);
+    const third = await request(limitedApp).get(url);
+    expect(third.status).toBe(429);
+    expect(third.headers["cache-control"]).toBe("no-store");
+    expect(third.body).toEqual({
+      error: { code: "RATE_LIMITED", message: "Too many requests. Try again later." },
+    });
+  });
 });
 
-describe("GET /api/v1/public/pay/:shareToken/pi.pdf", () => {
-  it("serves the issued revision PDF inline with safe filename, regenerating if missing", async () => {
+describe("GET /api/v1/public/pay/:shareToken/pi", () => {
+  it("returns the exact 13-key PI data shape with formatted values and no-store", async () => {
     const issued = await createIssuedProforma(exec1Cookie);
     const token = issued.body.shareToken as string;
-    const safeName = `${String(issued.body.piNo).replaceAll("/", "-")}.pdf`;
 
-    const res = await getPublicPdf(token);
+    const res = await request(app).get(`${API}/public/pay/${token}/pi`);
     expect(res.status).toBe(200);
-    expect(res.headers["content-type"]).toContain("application/pdf");
-    expect(res.headers["content-disposition"]).toBe(
-      `inline; filename="${safeName}"`,
+    expect(res.headers["cache-control"]).toBe("no-store");
+    expect(Object.keys(res.body).sort()).toEqual(
+      [
+        "company",
+        "piNo",
+        "revisionNo",
+        "issuedAt",
+        "status",
+        "customer",
+        "items",
+        "subtotal",
+        "discountTotal",
+        "taxTotal",
+        "total",
+        "notes",
+        "terms",
+      ].sort(),
     );
-    expect(res.headers["cache-control"]).toBe("private, no-store");
-    expect(Buffer.isBuffer(res.body)).toBe(true);
-    expect((res.body as Buffer).subarray(0, 5).toString("ascii")).toBe("%PDF-");
-
-    // Remove the stored file: route regenerates and serves a fresh PDF.
-    await deleteFile(`pi/${issued.body.id}/rev-${issued.body.revisionNo}.pdf`);
-    const again = await getPublicPdf(token);
-    expect(again.status).toBe(200);
-    expect((again.body as Buffer).subarray(0, 5).toString("ascii")).toBe("%PDF-");
+    expect(res.body).toEqual({
+      company: {
+        name: "Excel Abrasives Pvt. Ltd.",
+        legalName: "Excel Abrasives Private Limited",
+        address: "",
+        phone: "",
+        email: "",
+        gstin: "",
+      },
+      piNo: issued.body.piNo,
+      revisionNo: 0,
+      issuedAt: issued.body.issuedAt,
+      status: "ISSUED",
+      customer: {
+        name: customerName,
+        contactPerson: "Ravi Kumar",
+        mobile: "9876500001",
+        email: "buyer@example.test",
+        billingAddress: "12 Industrial Area, Faridabad",
+        gstin: "06ABCDE1234F1Z5",
+        stateCode: "06",
+      },
+      items: [
+        {
+          itemName: "Single Pass Honing Tool",
+          spec: { size: "200x25x31.75" },
+          qty: "1.000",
+          unit: "PCS",
+          rate: "10000.00",
+          taxPct: "0.00",
+          lineTotal: "10000.00",
+        },
+      ],
+      subtotal: "10000.00",
+      discountTotal: "0.00",
+      taxTotal: "0.00",
+      total: "10000.00",
+      notes: "Pay early",
+      terms: "Net 15",
+    });
   });
 
   it("returns 404 for an unknown token", async () => {
-    const res = await getPublicPdf("unknown-token");
+    const res = await request(app).get(`${API}/public/pay/unknown-token/pi`);
     expect(res.status).toBe(404);
-    const body = JSON.parse((res.body as Buffer).toString("utf8")) as {
-      error: { code: string };
-    };
-    expect(body.error.code).toBe("NOT_FOUND");
+    expect(res.body.error.code).toBe("NOT_FOUND");
+  });
+
+  it("returns 404 for a cancelled PI", async () => {
+    const issued = await createIssuedProforma(exec1Cookie);
+    await withCookie(
+      request(app).post(`${API}/proformas/${issued.body.id}/cancel`),
+      exec1Cookie,
+    ).send({ reason: "Client cancelled" });
+    const res = await request(app).get(
+      `${API}/public/pay/${issued.body.shareToken}/pi`,
+    );
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe("NOT_FOUND");
   });
 });
 
@@ -699,7 +757,7 @@ describe("POST /api/v1/proformas/:id/shares", () => {
     expect(share.meta).toEqual({});
   });
 
-  it("EMAIL mocked success: sends PDF + QR attachments with pay link, meta { emailSent: true }", async () => {
+  it("EMAIL mocked success: sends QR attachment only (no PDF) with pay link, meta { emailSent: true }", async () => {
     sendProformaEmailMock.mockReset();
     sendProformaEmailMock.mockResolvedValue({ sent: true });
     const issued = await createIssuedProforma(exec1Cookie);
@@ -724,17 +782,43 @@ describe("POST /api/v1/proformas/:id/shares", () => {
       `${config.APP_ORIGIN}/pay/${issued.body.shareToken}`,
     );
     expect(input.notes).toBe("Pay early");
-    expect(input.attachments).toHaveLength(2);
-    const [pdfAttachment, qrAttachment] = input.attachments;
-    const expectedPdfName = `${String(issued.body.piNo).replaceAll("/", "-")}.pdf`;
-    expect(pdfAttachment!.filename).toBe(expectedPdfName);
-    expect(pdfAttachment!.filename).not.toContain("/");
-    expect(pdfAttachment!.content.subarray(0, 5).toString("ascii")).toBe("%PDF-");
-    expect(qrAttachment!.filename).toMatch(/\.png$/);
+    expect(input.attachments).toHaveLength(1);
+    const [qrAttachment] = input.attachments!;
+    const expectedQrName = `${String(issued.body.piNo).replaceAll("/", "-")}-upi-qr.png`;
+    expect(qrAttachment!.filename).toBe(expectedQrName);
+    expect(qrAttachment!.filename).not.toContain("/");
+    expect(qrAttachment!.filename).not.toMatch(/\.pdf$/);
     expect(Array.from(qrAttachment!.content.subarray(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
 
     const share = await prisma.share.findUniqueOrThrow({ where: { id: res.body.id } });
     expect(share.meta).toEqual({ emailSent: true });
+  });
+
+  it("EMAIL with empty UPI VPA sends no attachments, meta { emailSent: true }", async () => {
+    sendProformaEmailMock.mockReset();
+    sendProformaEmailMock.mockResolvedValue({ sent: true });
+    const row = await prisma.setting.findUniqueOrThrow({ where: { key: "payment" } });
+    await prisma.setting.update({
+      where: { key: "payment" },
+      data: { value: { upiVpa: "", payeeName: "" } as Prisma.InputJsonValue },
+    });
+    try {
+      const issued = await createIssuedProforma(exec1Cookie);
+      const res = await withCookie(
+        request(app).post(`${API}/proformas/${issued.body.id}/shares`),
+        exec1Cookie,
+      ).send({ channel: "EMAIL", recipient: "buyer@example.com" });
+      expect(res.status).toBe(201);
+      expect(res.body.meta).toEqual({ emailSent: true });
+      expect(sendProformaEmailMock).toHaveBeenCalledTimes(1);
+      const input = sendProformaEmailMock.mock.calls[0]![0] as ProformaEmailInput;
+      expect(input.attachments ?? []).toHaveLength(0);
+    } finally {
+      await prisma.setting.update({
+        where: { key: "payment" },
+        data: { value: row.value as Prisma.InputJsonValue },
+      });
+    }
   });
 
   it("EMAIL mocked skip/failure still records the share with meta { emailSent: false }", async () => {

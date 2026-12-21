@@ -539,7 +539,7 @@ describe("POST /api/v1/cron/cleanup", () => {
     await putFile({ key: keepVisitKey, data: Buffer.from("keep") });
     await putFile({ key: orphanVisitKey, data: Buffer.from("orphan") });
 
-    // PI PDFs: keep revisions <= current, delete future revisions and missing proforma.
+    // Legacy PI PDF files are no longer scanned or deleted (D-45: client-side PDFs).
     const customerId = await createCustomer({ createdBy: execId, creditDays: null });
     const oldIssued = await createProforma({
       customerId,
@@ -550,11 +550,8 @@ describe("POST /api/v1/cron/cleanup", () => {
       revisionNo: 2,
       createdAt: new Date(now.getTime() - 40 * DAY_MS),
     });
-    await putFile({ key: `pi/${oldIssued.id}/rev-0.pdf`, data: Buffer.from("pdf") });
     await putFile({ key: `pi/${oldIssued.id}/rev-2.pdf`, data: Buffer.from("pdf") });
     await putFile({ key: `pi/${oldIssued.id}/rev-3.pdf`, data: Buffer.from("pdf") });
-    const missingPiId = newId();
-    await putFile({ key: `pi/${missingPiId}/rev-0.pdf`, data: Buffer.from("pdf") });
     await putFile({ key: "pi/readme.txt", data: Buffer.from("not a pdf key") });
 
     // Stale draft (>30 days) with an item, fresh draft and old issued PI.
@@ -602,7 +599,7 @@ describe("POST /api/v1/cron/cleanup", () => {
     expect(res.body).toEqual({
       sessionsDeleted: 1,
       refreshTokensDeleted: 2,
-      orphanFilesDeleted: 5,
+      orphanFilesDeleted: 3,
       staleDraftsDeleted: 1,
     });
 
@@ -623,10 +620,8 @@ describe("POST /api/v1/cron/cleanup", () => {
     expect(await getFile("products/nested/orphan2.png")).toBeNull();
     expect(await getFile(keepVisitKey)).not.toBeNull();
     expect(await getFile(orphanVisitKey)).toBeNull();
-    expect(await getFile(`pi/${oldIssued.id}/rev-0.pdf`)).not.toBeNull();
     expect(await getFile(`pi/${oldIssued.id}/rev-2.pdf`)).not.toBeNull();
-    expect(await getFile(`pi/${oldIssued.id}/rev-3.pdf`)).toBeNull();
-    expect(await getFile(`pi/${missingPiId}/rev-0.pdf`)).toBeNull();
+    expect(await getFile(`pi/${oldIssued.id}/rev-3.pdf`)).not.toBeNull();
     expect(await getFile("pi/readme.txt")).not.toBeNull();
 
     // Drafts.
@@ -646,7 +641,7 @@ describe("POST /api/v1/cron/cleanup", () => {
       meta: {
         sessionsDeleted: 1,
         refreshTokensDeleted: 2,
-        orphanFilesDeleted: 5,
+        orphanFilesDeleted: 3,
         staleDraftsDeleted: 1,
       },
     });

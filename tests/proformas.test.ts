@@ -8,7 +8,7 @@ import { prisma } from "../src/db.js";
 import { newId } from "../src/lib/ulid.js";
 import { hashPassword } from "../src/services/auth.js";
 import { fiscalYearFor } from "../src/services/numbering.js";
-import { deleteFile, getFile } from "../src/services/storage.js";
+import { listFiles } from "../src/services/storage.js";
 import { resetDb } from "./db.js";
 
 const ORIGIN = "http://localhost:5173";
@@ -172,20 +172,6 @@ async function createIssued(
   const issued = await issueProforma(cookie, draft.body.id as string);
   expect(issued.status).toBe(200);
   return issued;
-}
-
-async function getPdf(cookie: string, id: string): Promise<request.Response> {
-  return withCookie(
-    request(app)
-      .get(`/api/v1/proformas/${id}/pdf`)
-      .buffer(true)
-      .parse((response, callback) => {
-        const chunks: Buffer[] = [];
-        response.on("data", (chunk: Buffer) => chunks.push(chunk));
-        response.on("end", () => callback(null, Buffer.concat(chunks)));
-      }),
-    cookie,
-  );
 }
 
 async function currentCounter(): Promise<number> {
@@ -1349,21 +1335,11 @@ describe("DELETE /api/v1/proformas/:id — discard draft only", () => {
   });
 });
 
-describe("POST /api/v1/proformas/:id/issue + PDF", () => {
-  it("issues a draft: numbering, share token/url, PDF stored + route, audit, re-issue 409", async () => {
+describe("POST /api/v1/proformas/:id/issue", () => {
+  it("issues a draft: numbering, share token/url, no server PDF, audit, re-issue 409", async () => {
     const created = await createDraft(exec1Cookie);
     expect(created.status).toBe(201);
     const id = created.body.id as string;
-
-    const beforePdf = await withCookie(
-      request(app).get(`/api/v1/proformas/${id}/pdf`),
-      exec1Cookie,
-    );
-    expect(beforePdf.status).toBe(409);
-    expect(beforePdf.body.error.code).toBe("CONFLICT");
-    expect(beforePdf.body.error.message).toBe(
-      "PDF is generated when the proforma is issued",
-    );
 
     const counterBefore = await currentCounter();
     const issued = await issueProforma(exec1Cookie, id);
@@ -1386,9 +1362,7 @@ describe("POST /api/v1/proformas/:id/issue + PDF", () => {
       `${config.APP_ORIGIN}/pay/${issued.body.shareToken}`,
     );
 
-    const stored = await getFile(`pi/${id}/rev-0.pdf`);
-    expect(stored).not.toBeNull();
-    expect(stored!.data.subarray(0, 5).toString("utf8")).toBe("%PDF-");
+    expect(await listFiles("pi")).toEqual([]);
 
     const audits = await prisma.auditLog.findMany({
       where: { action: "pi.issued", entityId: id },
@@ -1400,37 +1374,15 @@ describe("POST /api/v1/proformas/:id/issue + PDF", () => {
       total: "14750.00",
     });
 
-    const pdf = await getPdf(exec1Cookie, id);
-    expect(pdf.status).toBe(200);
-    expect(pdf.headers["content-type"]).toContain("application/pdf");
-    expect(pdf.headers["content-disposition"]).toBe(
-      `inline; filename="${expectedPiNo}.pdf"`,
-    );
-    expect(pdf.headers["cache-control"]).toBe("private, no-store");
-    expect(Buffer.isBuffer(pdf.body)).toBe(true);
-    expect((pdf.body as Buffer).subarray(0, 5).toString("utf8")).toBe("%PDF-");
-
-    const otherPdf = await withCookie(
-      request(app).get(`/api/v1/proformas/${id}/pdf`),
-      exec2Cookie,
-    );
-    expect(otherPdf.status).toBe(404);
-
-    // Regenerates if the stored PDF file is missing.
-    await deleteFile(`pi/${id}/rev-0.pdf`);
-    expect(await getFile(`pi/${id}/rev-0.pdf`)).toBeNull();
-    const regenerated = await getPdf(exec1Cookie, id);
-    expect(regenerated.status).toBe(200);
-    expect((regenerated.body as Buffer).subarray(0, 5).toString("utf8")).toBe("%PDF-");
-    expect(await getFile(`pi/${id}/rev-0.pdf`)).not.toBeNull();
-
     const reissue = await issueProforma(exec1Cookie, id);
     expect(reissue.status).toBe(409);
     expect(reissue.body.error.code).toBe("CONFLICT");
 
-    const draft2 = await createDraft(exec1Cookie);
-    const acceptPdfOnDraft = await getPdf(exec1Cookie, draft2.body.id as string);
-    expect(acceptPdfOnDraft.status).toBe(409);
+    const pdfRoute = await withCookie(
+      request(app).get(`/api/v1/proformas/${id}/pdf`),
+      exec1Cookie,
+    );
+    expect(pdfRoute.status).toBe(404);
   });
 
   it("assigns distinct sequential piNos for 5 parallel issues", async () => {
@@ -1465,10 +1417,7 @@ describe("POST /api/v1/proformas/:id/issue + PDF", () => {
     ]);
     expect(piNos.every((piNo) => piNo.startsWith(`EA/PI/${fy}/`))).toBe(true);
     expect(await currentCounter()).toBe(counterBefore + 5);
-
-    for (let i = 0; i < drafts.length; i += 1) {
-      expect(await getFile(`pi/${drafts[i]!}/rev-0.pdf`)).not.toBeNull();
-    }
+    expect(await listFiles("pi")).toEqual([]);
   });
 
   it("respects custom settings.piNumbering format and padding", async () => {
@@ -1510,13 +1459,11 @@ describe("POST /api/v1/proformas/:id/issue + PDF", () => {
 });
 
 describe("POST /api/v1/proformas/:id/revise + revisions list", () => {
-  it("snapshots old state, increments revision, regenerates PDF and keeps piNo", async () => {
+  it("snapshots old state, increments revision and keeps piNo", async () => {
     const issued = await createIssued(exec1Cookie, { notes: "original notes" });
     expect(issued.status).toBe(200);
     const id = issued.body.id as string;
     const piNo = issued.body.piNo as string;
-    const oldFile = await getFile(`pi/${id}/rev-0.pdf`);
-    expect(oldFile).not.toBeNull();
 
     const revised = await withCookie(
       request(app).post(`/api/v1/proformas/${id}/revise`),
@@ -1540,17 +1487,7 @@ describe("POST /api/v1/proformas/:id/revise + revisions list", () => {
     });
     expect(revised.body.items).toHaveLength(1);
     expect(revised.body.items[0].lineTotal).toBe("100.00");
-
-    const oldAfter = await getFile(`pi/${id}/rev-0.pdf`);
-    const newFile = await getFile(`pi/${id}/rev-1.pdf`);
-    expect(oldAfter).not.toBeNull();
-    expect(newFile).not.toBeNull();
-    expect(oldAfter!.data.equals(oldFile!.data)).toBe(true);
-    expect(newFile!.data.subarray(0, 5).toString("utf8")).toBe("%PDF-");
-
-    const pdf = await getPdf(exec1Cookie, id);
-    expect(pdf.status).toBe(200);
-    expect((pdf.body as Buffer).equals(newFile!.data)).toBe(true);
+    expect(await listFiles("pi")).toEqual([]);
 
     const revisions = await withCookie(
       request(app).get(`/api/v1/proformas/${id}/revisions`),
@@ -1623,7 +1560,7 @@ describe("POST /api/v1/proformas/:id/revise + revisions list", () => {
       total: "118.00",
       piNo,
     });
-    expect(await getFile(`pi/${id}/rev-2.pdf`)).not.toBeNull();
+    expect(await listFiles("pi")).toEqual([]);
 
     const revisions2 = await withCookie(
       request(app).get(`/api/v1/proformas/${id}/revisions`),

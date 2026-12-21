@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { Router, type Request } from "express";
 import { z } from "zod";
-import { Prisma, type Customer, type DispatchRule, type Proforma } from "@prisma/client";
+import { Prisma, type Customer, type DispatchRule } from "@prisma/client";
 import { config } from "../config.js";
 import { prisma } from "../db.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
@@ -16,7 +16,6 @@ import { audit } from "../services/audit.js";
 import { sendProformaEmail, type ProformaEmailAttachment } from "../services/email.js";
 import { allocatePiNo } from "../services/numbering.js";
 import { createNotifications } from "../services/notifications.js";
-import { generateProformaPdf } from "../services/pdf.js";
 import {
   buildRevisionSnapshot,
   computePaid,
@@ -32,7 +31,6 @@ import {
   type ResolvedItemInput,
 } from "../services/proformas.js";
 import { getSettings } from "../services/settings.js";
-import { getFile, putFile } from "../services/storage.js";
 import { buildUpiUri, generateQrPngBuffer } from "../services/upi.js";
 
 const DISPATCH_RULES = ["FULL", "ADVANCE", "CREDIT"] as const;
@@ -348,41 +346,6 @@ function itemRowsToCreate(proformaId: string, items: ComputedItem[]) {
   return itemCreateRows(items).map((row) => ({ ...row, proformaId }));
 }
 
-async function buildPdfBuffer(
-  company: Parameters<typeof generateProformaPdf>[0]["company"],
-  customer: Customer,
-  proforma: Pick<
-    Proforma,
-    | "piNo"
-    | "fiscalYear"
-    | "revisionNo"
-    | "issuedAt"
-    | "dispatchRule"
-    | "requiredAdvancePct"
-    | "subtotal"
-    | "discountTotal"
-    | "taxTotal"
-    | "total"
-    | "notes"
-    | "terms"
-  >,
-  items: Array<{
-    itemName: string;
-    spec: unknown;
-    qty: Prisma.Decimal;
-    unit: string;
-    rate: Prisma.Decimal;
-    taxPct: Prisma.Decimal;
-    lineTotal: Prisma.Decimal;
-  }>,
-): Promise<Buffer> {
-  return generateProformaPdf({ company, customer, proforma, items });
-}
-
-function pdfKey(proformaId: string, revisionNo: number): string {
-  return `pi/${proformaId}/rev-${revisionNo}.pdf`;
-}
-
 export function createProformasRouter(): Router {
   const router = Router();
   router.use(authenticate());
@@ -546,47 +509,6 @@ export function createProformasRouter(): Router {
     }
   });
 
-  // ------------------------------------------------------------------ pdf
-  router.get("/:id/pdf", async (req, res, next) => {
-    try {
-      const id = param(req, "id");
-      const proforma = await prisma.proforma.findFirst({
-        where: scopedProformaWhere(req, id),
-        select: { id: true, status: true, revisionNo: true, piNo: true },
-      });
-      if (!proforma) throw notFound();
-      if (proforma.status === "DRAFT") {
-        throw conflict("PDF is generated when the proforma is issued");
-      }
-
-      const key = pdfKey(id, proforma.revisionNo);
-      let data: Buffer | null = null;
-      const file = await getFile(key);
-      if (file) {
-        data = file.data;
-      } else {
-        const row = await loadDetail(prisma, req, id);
-        const settings = await getSettings();
-        const buffer = await buildPdfBuffer(
-          settings.company,
-          row.customer,
-          row,
-          row.items,
-        );
-        await putFile({ key, data: buffer, contentType: "application/pdf" });
-        data = buffer;
-      }
-
-      const filename = `${proforma.piNo ?? "proforma"}.pdf`;
-      res.setHeader("Content-Type", "application/pdf");
-      res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
-      res.setHeader("Cache-Control", "private, no-store");
-      res.status(200).send(data);
-    } catch (err) {
-      next(err);
-    }
-  });
-
   // ------------------------------------------------------------------ shares
   router.post("/:id/shares", validateBody(shareSchema), async (req, res, next) => {
     try {
@@ -620,27 +542,8 @@ export function createProformasRouter(): Router {
           return due.gt(0) ? due : new Prisma.Decimal(0);
         })();
         const safePiNo = (target.piNo ?? "proforma").replaceAll("/", "-");
-        const key = pdfKey(target.id, target.revisionNo);
 
-        let pdfData: Buffer | null = null;
-        const file = await getFile(key);
-        if (file) {
-          pdfData = file.data;
-        } else {
-          const row = await loadDetail(prisma, req, id);
-          const buffer = await buildPdfBuffer(
-            settings.company,
-            row.customer,
-            row,
-            row.items,
-          );
-          await putFile({ key, data: buffer, contentType: "application/pdf" });
-          pdfData = buffer;
-        }
-
-        const attachments: ProformaEmailAttachment[] = [
-          { filename: `${safePiNo}.pdf`, content: pdfData },
-        ];
+        const attachments: ProformaEmailAttachment[] = [];
         const upiUri = buildUpiUri({
           upiVpa: settings.payment.upiVpa,
           payeeName: settings.payment.payeeName,
@@ -664,7 +567,7 @@ export function createProformasRouter(): Router {
             amountDue: formatMoney(amountDue),
             shareUrl: `${config.APP_ORIGIN}/pay/${target.shareToken ?? ""}`,
             notes: target.notes,
-            attachments,
+            ...(attachments.length > 0 ? { attachments } : {}),
           });
           emailSent = result.sent === true;
         } catch {
@@ -737,18 +640,6 @@ export function createProformasRouter(): Router {
             issuedAt: now,
             shareToken,
           },
-        });
-
-        const pdfBuffer = await buildPdfBuffer(
-          settings.company,
-          target.customer,
-          updated,
-          target.items,
-        );
-        await putFile({
-          key: pdfKey(target.id, updated.revisionNo),
-          data: pdfBuffer,
-          contentType: "application/pdf",
         });
 
         await audit(
@@ -833,7 +724,7 @@ export function createProformasRouter(): Router {
         const terms = body.terms !== undefined ? body.terms ?? null : target.terms;
         const newRevisionNo = target.revisionNo + 1;
 
-        const updated = await tx.proforma.update({
+        await tx.proforma.update({
           where: { id: target.id },
           data: {
             revisionNo: newRevisionNo,
@@ -846,20 +737,6 @@ export function createProformasRouter(): Router {
             notes,
             terms,
           },
-        });
-
-        const settings = await getSettings(tx);
-        const pdfItems = computedItems ?? target.items;
-        const pdfBuffer = await buildPdfBuffer(
-          settings.company,
-          target.customer,
-          updated,
-          pdfItems,
-        );
-        await putFile({
-          key: pdfKey(target.id, newRevisionNo),
-          data: pdfBuffer,
-          contentType: "application/pdf",
         });
 
         await audit(
