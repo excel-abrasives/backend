@@ -233,3 +233,97 @@ export async function sendProformaEmail(
     return { sent: false };
   }
 }
+
+export interface DigestCounts {
+  todayPis: number;
+  awaitingApproval: number;
+  dispatchQueue: number;
+  visitsToday: number;
+  newEnquiries: number;
+  overdue: number;
+}
+
+export interface DigestEmailInput {
+  recipients: string[];
+  counts: DigestCounts;
+  generatedAt: Date;
+}
+
+export interface DigestEmailDeps {
+  fetch?: typeof globalThis.fetch;
+  apiKey?: string;
+  mailFrom?: string;
+  log?: EmailLogger;
+}
+
+export interface DigestEmailResult {
+  sent: boolean;
+  skipped: boolean;
+}
+
+function buildDigestEmailText(input: DigestEmailInput): string {
+  const c = input.counts;
+  return [
+    "Excel Abrasives daily summary",
+    "",
+    `Generated at (UTC): ${input.generatedAt.toISOString()}`,
+    `Today's PIs: ${c.todayPis}`,
+    `Awaiting approval: ${c.awaitingApproval}`,
+    `Dispatch queue: ${c.dispatchQueue}`,
+    `Visits today: ${c.visitsToday}`,
+    `New enquiries: ${c.newEnquiries}`,
+    `Overdue PIs: ${c.overdue}`,
+  ].join("\n");
+}
+
+/**
+ * Best-effort daily summary email via Resend.
+ * Never throws: missing recipients/config logs a skip, network/API failures are logged and swallowed.
+ */
+export async function sendDigestEmail(
+  input: DigestEmailInput,
+  deps: DigestEmailDeps = {},
+): Promise<DigestEmailResult> {
+  const log = deps.log ?? defaultLog;
+  if (input.recipients.length === 0) {
+    log.info({}, "digest email skipped: no recipients");
+    return { sent: false, skipped: true };
+  }
+
+  const apiKey = (deps.apiKey ?? config.RESEND_API_KEY ?? "").trim();
+  const mailFrom = (deps.mailFrom ?? config.MAIL_FROM ?? "").trim();
+  if (!apiKey || !mailFrom) {
+    log.info({}, "digest email skipped: Resend not configured");
+    return { sent: false, skipped: true };
+  }
+
+  const fetchFn = deps.fetch ?? globalThis.fetch;
+  const text = buildDigestEmailText(input);
+  try {
+    const res = await fetchFn(RESEND_API_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: mailFrom,
+        to: input.recipients,
+        subject: "Excel Abrasives daily summary",
+        text,
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const ok = (res as { ok?: boolean }).ok;
+    const status = (res as { status?: number }).status;
+    if (ok === false || (typeof status === "number" && (status < 200 || status >= 300))) {
+      log.error({ status }, "digest email failed");
+      return { sent: false, skipped: false };
+    }
+    log.info({ recipients: input.recipients }, "digest email sent");
+    return { sent: true, skipped: false };
+  } catch (err) {
+    log.error({ err }, "digest email failed");
+    return { sent: false, skipped: false };
+  }
+}

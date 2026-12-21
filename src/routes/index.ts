@@ -1,11 +1,15 @@
 import { Router } from "express";
 import { healthRouter } from "./health.js";
 import { createAdminRouter } from "./admin.js";
+import { createAuditLogRouter } from "./audit.js";
 import { createAuthRouter } from "./auth.js";
 import { createCatalogueRouter } from "./catalogue.js";
+import { createCronRouter } from "./cron.js";
 import { createCustomersRouter } from "./customers.js";
+import { createDashboardRouter } from "./dashboard.js";
 import { createDevicesRouter } from "./devices.js";
 import { createDispatchRouter } from "./dispatch.js";
+import { createExportsRouter } from "./exports.js";
 import { createNotificationsRouter } from "./notifications.js";
 import { createPaymentsRouter } from "./payments.js";
 import { createPublicRouter, type PublicRouterOptions } from "./public.js";
@@ -34,5 +38,9 @@ export function createApiRouter(
   router.use("/devices", createDevicesRouter());
   router.use("/settings", createSettingsRouter());
   router.use("/users", createUsersRouter());
+  router.use("/dashboard", createDashboardRouter());
+  router.use("/audit-log", createAuditLogRouter());
+  router.use("/exports", createExportsRouter());
+  router.use("/cron", createCronRouter());
   return router;
 }

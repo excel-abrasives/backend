@@ -91,6 +91,46 @@ export async function deleteFile(key: string): Promise<void> {
   await fs.rm(target, { force: true });
 }
 
+/**
+ * List files under a directory prefix (e.g. "products" or "products/"), recursively.
+ * Returns forward-slash storage keys (files only), sorted, or [] when the directory
+ * does not exist. The prefix is validated like a storage key (traversal rejected).
+ */
+export async function listFiles(prefix: string): Promise<string[]> {
+  if (typeof prefix !== "string" || prefix.length === 0 || prefix.length > 512) {
+    throw new Error("Invalid storage key");
+  }
+  const normalized = prefix.endsWith("/") ? prefix.slice(0, -1) : prefix;
+  if (normalized.length === 0) throw new Error("Invalid storage key");
+  assertSafeKey(normalized);
+  const dir = resolveLocalPath(normalized);
+  const root = path.resolve(config.STORAGE_DIR);
+
+  const walk = async (current: string): Promise<string[]> => {
+    let entries;
+    try {
+      entries = await fs.readdir(current, { withFileTypes: true });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return [];
+      throw err;
+    }
+    const out: string[] = [];
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        out.push(...(await walk(full)));
+      } else if (entry.isFile()) {
+        out.push(path.relative(root, full).split(path.sep).join("/"));
+      }
+    }
+    return out;
+  };
+
+  const files = await walk(dir);
+  return files.sort();
+}
+
 export function publicUrl(key: string): string {
   assertSafeKey(key);
   return `/media/${key}`;
