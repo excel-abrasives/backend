@@ -172,6 +172,32 @@ export interface DeviceInput {
   appVersion?: string;
 }
 
+/**
+ * Prisma reports a write conflict/deadlock as P2034 (e.g. two app logins racing
+ * on the same `users.lastLoginAt` row). Retrying the whole transaction is the
+ * documented remedy and keeps concurrent logins from returning 500.
+ */
+export async function withWriteConflictRetry<T>(
+  run: () => Promise<T>,
+  attempts = 3,
+  delayMs = 25,
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      return await run();
+    } catch (err) {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code !== "P2034") throw err;
+      lastError = err;
+      if (attempt < attempts - 1) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs * (attempt + 1)));
+      }
+    }
+  }
+  throw lastError;
+}
+
 export async function loginApp(input: {
   phone: string;
   password: string;
@@ -198,33 +224,36 @@ export async function loginApp(input: {
   const refreshToken = randomToken();
   const now = new Date();
 
-  await prisma.$transaction(async (tx) => {
-    await tx.refreshToken.create({
-      data: {
-        id: newId(),
-        userId: user.id,
-        deviceId: input.device.deviceId,
-        tokenHash: hashToken(refreshToken),
-        expiresAt: new Date(now.getTime() + REFRESH_TTL_MS),
-      },
-    });
-    await tx.user.update({ where: { id: user.id }, data: { lastLoginAt: now } });
-    if (input.device.fcmToken) {
-      const deviceData: Omit<Device, "id" | "createdAt"> = {
-        userId: user.id,
-        platform: "ANDROID",
-        deviceId: input.device.deviceId,
-        fcmToken: input.device.fcmToken,
-        appVersion: input.device.appVersion ?? null,
-        lastSeenAt: now,
-      };
-      await tx.device.upsert({
-        where: { userId_fcmToken: { userId: user.id, fcmToken: input.device.fcmToken } },
-        update: deviceData,
-        create: { id: newId(), ...deviceData },
+  const loginTx = () =>
+    prisma.$transaction(async (tx) => {
+      await tx.refreshToken.create({
+        data: {
+          id: newId(),
+          userId: user.id,
+          deviceId: input.device.deviceId,
+          tokenHash: hashToken(refreshToken),
+          expiresAt: new Date(now.getTime() + REFRESH_TTL_MS),
+        },
       });
-    }
-  });
+      await tx.user.update({ where: { id: user.id }, data: { lastLoginAt: now } });
+      if (input.device.fcmToken) {
+        const deviceData: Omit<Device, "id" | "createdAt"> = {
+          userId: user.id,
+          platform: "ANDROID",
+          deviceId: input.device.deviceId,
+          fcmToken: input.device.fcmToken,
+          appVersion: input.device.appVersion ?? null,
+          lastSeenAt: now,
+        };
+        await tx.device.upsert({
+          where: { userId_fcmToken: { userId: user.id, fcmToken: input.device.fcmToken } },
+          update: deviceData,
+          create: { id: newId(), ...deviceData },
+        });
+      }
+    });
+
+  await withWriteConflictRetry(loginTx);
 
   const updated = { ...user, lastLoginAt: now };
   await audit({
