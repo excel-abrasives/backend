@@ -1,7 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { config } from "../config.js";
 import { forbidden } from "../lib/errors.js";
-import { verifyAccessToken } from "../services/auth.js";
 
 /**
  * CSRF defence for cookie-session portal mutations:
@@ -10,7 +9,9 @@ import { verifyAccessToken } from "../services/auth.js";
  * Exempt:
  *  - safe methods (GET/HEAD/OPTIONS)
  *  - public, cron and Android app routes
- *  - Bearer-only requests: NO ea_session cookie AND the Bearer token verifies.
+ *  - requests with NO ea_session cookie: they carry no ambient credential
+ *    (a cross-site page cannot attach an Authorization header without a CORS
+ *    preflight), so CSRF is skipped and `authenticate()` decides 401 vs allow.
  *
  * If an ea_session cookie is present the CSRF headers are always required,
  * regardless of any Authorization header (the browser would attach the cookie).
@@ -26,18 +27,10 @@ export function csrf(req: Request, _res: Response, next: NextFunction): void {
 
   const hasSessionCookie = typeof req.cookies?.ea_session === "string" && req.cookies.ea_session !== "";
 
-  // Logout with no session cookie: the request carries only credentials it presents
-  // itself (body refreshToken) — there is no ambient cookie credential to forge, and
-  // Android logs out with an expired/absent access token (no Origin header).
-  if (path === "/auth/logout" && !hasSessionCookie) return next();
-
-  if (!hasSessionCookie) {
-    const header = req.headers.authorization;
-    if (typeof header === "string" && header.startsWith("Bearer ")) {
-      const claims = verifyAccessToken(header.slice(7).trim());
-      if (claims) return next();
-    }
-  }
+  // No cookie = no ambient credential to forge (also covers POST /auth/logout
+  // with no cookie, and Android Bearer requests whose token is expired/invalid:
+  // they must reach authenticate() and get 401 UNAUTHENTICATED, not CSRF 403).
+  if (!hasSessionCookie) return next();
 
   const xrw = req.headers["x-requested-with"];
   const origin = req.headers.origin;

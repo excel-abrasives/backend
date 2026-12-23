@@ -131,12 +131,11 @@ describe("portal auth", () => {
     expect(res.body.error.details).toBeTruthy();
   });
 
-  it("CSRF: login without X-Requested-With / Origin is 403", async () => {
+  it("CSRF: cookie-less login is not CSRF-checked (no ambient credential) → reaches handler", async () => {
     const res = await request(app)
       .post("/api/v1/auth/login")
       .send({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
-    expect(res.status).toBe(403);
-    expect(res.body.error.code).toBe("FORBIDDEN");
+    expect(res.status).toBe(200);
   });
 
   it("me without cookie is 401", async () => {
