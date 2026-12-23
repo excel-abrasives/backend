@@ -293,6 +293,43 @@ describe("POST /api/v1/customers", () => {
     expect(longKey.body.error.details.idempotencyKey).toBeTruthy();
   });
 
+  it("normalises mobile to digits on create/patch, rejects invalid lengths and matches duplicate warnings", async () => {
+    const created = await createCustomerAs(exec1Cookie, {
+      name: "Formatted Mobile Co",
+      mobile: " +91 (97000)-02040 ",
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.mobile).toBe("919700002040");
+
+    const patched = await withCookie(
+      request(app).patch(`/api/v1/customers/${created.body.id}`),
+      exec1Cookie,
+    ).send({ mobile: "91-97000-02041" });
+    expect(patched.status).toBe(200);
+    expect(patched.body.mobile).toBe("919700002041");
+
+    const duplicate = await createCustomerAs(exec2Cookie, {
+      name: "Formatted Dup Co",
+      mobile: "+91 97000 02041",
+    });
+    expect(duplicate.status).toBe(201);
+    expect(duplicate.body.mobile).toBe("919700002041");
+    expect(duplicate.body.duplicateWarning).toBe(true);
+    expect(duplicate.body.duplicates).toContainEqual({
+      id: created.body.id,
+      name: "Formatted Mobile Co",
+      mobile: "919700002041",
+    });
+
+    const invalid = await createCustomerAs(exec1Cookie, {
+      name: "Bad Mobile Co",
+      mobile: "12-ab",
+    });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.error.code).toBe("VALIDATION_ERROR");
+    expect(invalid.body.error.details.mobile).toBeTruthy();
+  });
+
   it("soft duplicate warning matches exact mobile or name without blocking", async () => {
     const first = await createCustomerAs(exec1Cookie, {
       name: "Alpha Traders",
@@ -553,6 +590,39 @@ describe("GET /api/v1/customers", () => {
     expect(badLimit.body.error.details.limit).toBeTruthy();
   });
 
+  it("treats q as a literal substring (% and _ escaped) and rejects q over 100 chars", async () => {
+    const created = await createCustomerAs(exec1Cookie, {
+      name: "Literal 100% Pure_Co",
+      mobile: "9555555599",
+    });
+    expect(created.status).toBe(201);
+    try {
+      const percent = await withCookie(
+        request(app).get("/api/v1/customers").query({ q: "%" }),
+        exec1Cookie,
+      );
+      expect(percent.status).toBe(200);
+      expect(percent.body.items.map((i: { id: string }) => i.id)).toEqual([created.body.id]);
+
+      const underscore = await withCookie(
+        request(app).get("/api/v1/customers").query({ q: "_" }),
+        exec1Cookie,
+      );
+      expect(underscore.status).toBe(200);
+      expect(underscore.body.items.map((i: { id: string }) => i.id)).toEqual([created.body.id]);
+
+      const tooLong = await withCookie(
+        request(app).get("/api/v1/customers").query({ q: "a".repeat(101) }),
+        exec1Cookie,
+      );
+      expect(tooLong.status).toBe(400);
+      expect(tooLong.body.error.code).toBe("VALIDATION_ERROR");
+      expect(tooLong.body.error.details.q).toBeTruthy();
+    } finally {
+      await prisma.customer.delete({ where: { id: created.body.id } });
+    }
+  });
+
   it("requires authentication", async () => {
     const list = await request(app).get("/api/v1/customers");
     expect(list.status).toBe(401);
@@ -651,8 +721,18 @@ describe("GET/PATCH /api/v1/customers/:id", () => {
       request(app).patch(`/api/v1/customers/${id}`),
       managerCookie,
     ).send({ notes: "Manager note" });
-    expect(managerPatch.status).toBe(200);
-    expect(managerPatch.body.notes).toBe("Manager note");
+    expect(managerPatch.status).toBe(403);
+    expect(managerPatch.body.error).toEqual({
+      code: "FORBIDDEN",
+      message: "Missing permission: sales.work",
+    });
+
+    const managerAssign = await withCookie(
+      request(app).patch(`/api/v1/customers/${id}`),
+      managerCookie,
+    ).send({ ownerId: exec2Id });
+    expect(managerAssign.status).toBe(200);
+    expect(managerAssign.body.owner.id).toBe(exec2Id);
   });
 
   it("updates provided fields only, audits customer.updated before/after, and rejects createdBy", async () => {

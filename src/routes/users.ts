@@ -180,9 +180,14 @@ export function createUsersRouter(): Router {
 
         const nextRole = body.role ?? target.role;
         const nextIsActive = body.isActive ?? target.isActive;
+        const roleChanged = nextRole !== target.role;
         const storedBefore = storedPermissions(target);
         const storedAfter =
-          body.permissions !== undefined ? dedupePermissions(body.permissions) : storedBefore;
+          body.permissions !== undefined
+            ? dedupePermissions(body.permissions)
+            : roleChanged
+              ? dedupePermissions(ROLE_DEFAULT_PERMISSIONS[nextRole] ?? [])
+              : storedBefore;
         const effectiveBefore = effectivePermissions(target);
         const effectiveAfter = effectivePermissions({ role: nextRole, permissions: storedAfter });
 
@@ -215,15 +220,17 @@ export function createUsersRouter(): Router {
         if (body.email !== undefined) data.email = nextEmail;
         if (body.phone !== undefined) data.phone = nextPhone;
         if (body.role !== undefined) data.role = nextRole;
-        if (body.permissions !== undefined) {
+        if (
+          body.permissions !== undefined ||
+          !samePermissionSet(storedBefore, storedAfter)
+        ) {
           data.permissions = storedAfter as Prisma.InputJsonValue;
         }
         if (body.isActive !== undefined) data.isActive = nextIsActive;
 
         const updated = await tx.user.update({ where: { id: target.id }, data });
 
-        const permissionsChanged =
-          body.permissions !== undefined && !samePermissionSet(storedBefore, storedAfter);
+        const permissionsChanged = !samePermissionSet(effectiveBefore, effectiveAfter);
         if (permissionsChanged) {
           await audit(
             {

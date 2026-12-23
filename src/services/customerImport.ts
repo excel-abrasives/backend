@@ -1,5 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
+import { conflict } from "../lib/errors.js";
+import { normalizeMobile } from "../lib/mobile.js";
 import { newId } from "../lib/ulid.js";
 import type { ValidatedImportRow } from "../lib/customerImport.js";
 import { audit } from "./audit.js";
@@ -57,15 +59,34 @@ async function existingCustomerIdsByMobile(
 ): Promise<Map<string, string>> {
   const map = new Map<string, string>();
   if (mobiles.length === 0) return map;
+  const wanted = new Set(mobiles.map(normalizeMobile));
   const rows = await client.customer.findMany({
-    where: { mobile: { in: [...new Set(mobiles)] } },
     select: { id: true, mobile: true },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
   for (const row of rows) {
-    if (!map.has(row.mobile)) map.set(row.mobile, row.id);
+    const normalized = normalizeMobile(row.mobile);
+    if (wanted.has(normalized) && !map.has(normalized)) map.set(normalized, row.id);
   }
   return map;
+}
+
+async function findExistingCustomerForUpdate(
+  tx: Prisma.TransactionClient,
+  mobile: string,
+): Promise<{ id: string } | null> {
+  const exact = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT id FROM customers
+    WHERE mobile = ${mobile}
+    ORDER BY created_at ASC, id ASC
+    FOR UPDATE`;
+  if (exact.length > 0) return exact[0]!;
+  const legacy = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT id FROM customers
+    WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(mobile, ' ', ''), '-', ''), '+', ''), '(', ''), ')', ''), '.', '') = ${mobile}
+    ORDER BY created_at ASC, id ASC
+    LIMIT 1`;
+  return legacy[0] ?? null;
 }
 
 export async function previewCustomerImport(
@@ -78,7 +99,9 @@ export async function previewCustomerImport(
 
   const previewRows: CustomerImportPreviewRow[] = rows.map((row) => {
     const hasErrors = Object.keys(row.errors).length > 0;
-    const existingCustomerId = hasErrors ? undefined : existing.get(row.values.mobile);
+    const existingCustomerId = hasErrors
+      ? undefined
+      : existing.get(normalizeMobile(row.values.mobile));
     const status: ImportRowStatus = hasErrors
       ? "ERROR"
       : existingCustomerId !== undefined
@@ -124,65 +147,75 @@ export async function commitCustomerImport(
     messages: messagesFor(row.errors),
   }));
 
-  const counts = await prisma.$transaction(async (tx) => {
-    let created = 0;
-    let updated = 0;
+  const counts = await prisma.$transaction(
+    async (tx) => {
+      let created = 0;
+      let updated = 0;
 
-    for (const row of validRows) {
-      const existing = await tx.customer.findFirst({
-        where: { mobile: row.values.mobile },
-        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        select: { id: true },
-      });
-
-      if (existing) {
-        const data: Prisma.CustomerUncheckedUpdateInput = {};
-        if (row.values.name !== "") data.name = row.values.name;
-        if (row.values.billingAddress !== "") {
-          data.billingAddress = row.values.billingAddress;
+      for (const row of validRows) {
+        const mobile = normalizeMobile(row.values.mobile);
+        const lockName = `ea-import:${mobile}`;
+        const lockRows = await tx.$queryRaw<Array<{ acquired: unknown }>>`
+          SELECT GET_LOCK(${lockName}, 10) AS acquired`;
+        if (Number(lockRows[0]?.acquired ?? 0) !== 1) {
+          throw conflict("Customer import is busy; please retry");
         }
-        if (row.values.gstin !== "") data.gstin = row.values.gstin;
-        if (row.values.pan !== "") data.pan = row.values.pan;
-        if (row.values.email !== "") data.email = row.values.email;
-        await tx.customer.update({ where: { id: existing.id }, data });
-        updated += 1;
-      } else {
-        await tx.customer.create({
-          data: {
-            id: newId(),
-            name: row.values.name,
-            mobile: row.values.mobile,
-            email: row.values.email || null,
-            billingAddress: row.values.billingAddress,
-            gstin: row.values.gstin || null,
-            pan: row.values.pan || null,
-            dispatchRule: "ADVANCE",
-            ownerId: options.ownerId,
-            createdBy: options.actor.actorId,
-          },
-        });
-        created += 1;
+        try {
+          const existing = await findExistingCustomerForUpdate(tx, mobile);
+
+          if (existing) {
+            const data: Prisma.CustomerUncheckedUpdateInput = {};
+            if (row.values.name !== "") data.name = row.values.name;
+            if (row.values.billingAddress !== "") {
+              data.billingAddress = row.values.billingAddress;
+            }
+            if (row.values.gstin !== "") data.gstin = row.values.gstin;
+            if (row.values.pan !== "") data.pan = row.values.pan;
+            if (row.values.email !== "") data.email = row.values.email;
+            await tx.customer.update({ where: { id: existing.id }, data });
+            updated += 1;
+          } else {
+            await tx.customer.create({
+              data: {
+                id: newId(),
+                name: row.values.name,
+                mobile,
+                email: row.values.email || null,
+                billingAddress: row.values.billingAddress,
+                gstin: row.values.gstin || null,
+                pan: row.values.pan || null,
+                dispatchRule: "ADVANCE",
+                ownerId: options.ownerId,
+                createdBy: options.actor.actorId,
+              },
+            });
+            created += 1;
+          }
+        } finally {
+          await tx.$queryRaw`SELECT RELEASE_LOCK(${lockName})`;
+        }
       }
-    }
 
-    await audit(
-      {
-        ...options.actor,
-        action: "customer.imported",
-        entityType: "customer",
-        entityId: null,
-        meta: {
-          created,
-          updated,
-          failed: errorRows.length,
-          fileName: options.fileName,
+      await audit(
+        {
+          ...options.actor,
+          action: "customer.imported",
+          entityType: "customer",
+          entityId: null,
+          meta: {
+            created,
+            updated,
+            failed: errorRows.length,
+            fileName: options.fileName,
+          },
         },
-      },
-      tx,
-    );
+        tx,
+      );
 
-    return { created, updated };
-  });
+      return { created, updated };
+    },
+    { timeout: 30000, maxWait: 15000 },
+  );
 
   return {
     totalRows: rows.length,

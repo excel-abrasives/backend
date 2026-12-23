@@ -1,6 +1,7 @@
 import type { Customer, Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 import { formatMoneyNullable } from "../lib/money.js";
+import { normalizeMobile } from "../lib/mobile.js";
 import { validationError } from "../lib/errors.js";
 
 export interface CustomerOwner {
@@ -111,8 +112,8 @@ export async function assertAssignableExec(
 }
 
 /**
- * Soft duplicate lookup: existing customers with the same exact mobile OR exact
- * name (DB collation is case-insensitive), excluding the given customer id.
+ * Soft duplicate lookup: existing customers with the same normalised mobile OR
+ * exact name (DB collation is case-insensitive), excluding the given customer id.
  */
 export async function findDuplicateCustomers(
   name: string,
@@ -120,13 +121,15 @@ export async function findDuplicateCustomers(
   excludeId?: string,
   client: Pick<Prisma.TransactionClient, "customer"> = prisma,
 ): Promise<CustomerDuplicate[]> {
+  const normalizedMobile = normalizeMobile(mobile);
   const rows = await client.customer.findMany({
-    where: {
-      ...(excludeId !== undefined ? { id: { not: excludeId } } : {}),
-      OR: [{ mobile }, { name }],
-    },
+    where: excludeId !== undefined ? { id: { not: excludeId } } : {},
     select: { id: true, name: true, mobile: true },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
-  return rows;
+  return rows.filter(
+    (row) =>
+      row.name.toLowerCase() === name.toLowerCase() ||
+      normalizeMobile(row.mobile) === normalizedMobile,
+  );
 }

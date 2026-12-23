@@ -407,6 +407,14 @@ export function createVisitsRouter(limiters: AppLimiters | null = null): Router 
 
         if (body.checkedOutAt !== undefined) {
           const nextCheckedOutAt = body.checkedOutAt;
+          if (
+            nextCheckedOutAt !== null &&
+            nextCheckedOutAt.getTime() < target.checkedInAt.getTime()
+          ) {
+            throw validationError("Validation failed", {
+              checkedOutAt: "Must be on or after checkedInAt",
+            });
+          }
           const changed =
             nextCheckedOutAt === null
               ? target.checkedOutAt !== null
@@ -502,7 +510,7 @@ export function createVisitsRouter(limiters: AppLimiters | null = null): Router 
 
       const result = await withIdempotency<VisitPhotoResponse>({
         req,
-        endpoint: "POST /api/v1/visits/:id/photos",
+        endpoint: `POST /api/v1/visits/${visitId}/photos`,
         entityType: "visitPhoto",
         statusCode: 201,
         create: async (tx) => {

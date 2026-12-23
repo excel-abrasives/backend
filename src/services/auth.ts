@@ -3,7 +3,7 @@ import jwt from "jsonwebtoken";
 import type { Device, User } from "@prisma/client";
 import { config } from "../config.js";
 import { prisma } from "../db.js";
-import { unauthenticated } from "../lib/errors.js";
+import { unauthenticated, validationError } from "../lib/errors.js";
 import { effectivePermissions, type Permission } from "../lib/permissions.js";
 import { hashToken, randomToken } from "../lib/tokens.js";
 import { newId } from "../lib/ulid.js";
@@ -390,6 +390,11 @@ export async function changePassword(input: {
 
   const ok = await verifyPassword(input.currentPassword, user.passwordHash);
   if (!ok) throw unauthenticated("Current password is incorrect");
+  if (input.newPassword === input.currentPassword) {
+    throw validationError("Validation failed", {
+      newPassword: "New password must be different from the current password",
+    });
+  }
 
   const passwordHash = await hashPassword(input.newPassword);
   const now = new Date();

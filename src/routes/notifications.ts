@@ -107,6 +107,19 @@ export function createNotificationsRouter(): Router {
     }
   });
 
+  router.delete("/", async (req, res, next) => {
+    try {
+      parseEmptyBody(req);
+      const auth = req.auth!;
+      await prisma.notification.deleteMany({
+        where: { userId: auth.user.id, readAt: { not: null } },
+      });
+      res.status(204).send();
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.post("/read-all", async (req, res, next) => {
     try {
       parseEmptyBody(req);

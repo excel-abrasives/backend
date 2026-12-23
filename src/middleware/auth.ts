@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { prisma } from "../db.js";
-import { forbidden, unauthenticated } from "../lib/errors.js";
+import { forbidden, passwordChangeRequired, unauthenticated } from "../lib/errors.js";
 import { effectivePermissions, type Permission } from "../lib/permissions.js";
 import { hashToken } from "../lib/tokens.js";
 import { verifyAccessToken } from "../services/auth.js";
@@ -38,6 +38,24 @@ async function bearerAuth(req: Request): Promise<AuthContext | null> {
   };
 }
 
+/** Paths a user with a temporary password may still use (D-56). */
+function allowedWhilePasswordChangeRequired(req: Request): boolean {
+  const method = req.method.toUpperCase();
+  const rawPath = (req.originalUrl ?? req.url).split("?")[0] ?? "";
+  const path = rawPath.startsWith("/api/v1")
+    ? rawPath.slice("/api/v1".length)
+    : `${req.baseUrl}${req.path}`;
+  if (method === "GET" && path === "/auth/me") return true;
+  if (method === "POST") {
+    return (
+      path === "/auth/change-password" ||
+      path === "/auth/logout" ||
+      path === "/auth/app/refresh"
+    );
+  }
+  return false;
+}
+
 /**
  * Resolve the caller from the portal cookie or Android Bearer JWT.
  * `allowBearer=false` restricts to cookie sessions (portal-only routes).
@@ -48,6 +66,9 @@ export function authenticate(options: { allowBearer?: boolean } = {}) {
     try {
       const ctx = (await sessionAuth(req)) ?? (allowBearer ? await bearerAuth(req) : null);
       if (!ctx) return next(unauthenticated());
+      if (ctx.user.mustChangePassword && !allowedWhilePasswordChangeRequired(req)) {
+        return next(passwordChangeRequired());
+      }
       req.auth = ctx;
       next();
     } catch (err) {

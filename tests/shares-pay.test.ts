@@ -383,6 +383,8 @@ describe("GET /api/v1/public/pay/:shareToken", () => {
     expect(res.body.status).toBe("CANCELLED");
     expect(res.body.canClaim).toBe(false);
     expect(res.body.claimPending).toBe(false);
+    expect(res.body.upiUri).toBeNull();
+    expect(res.body.qrDataUrl).toBeNull();
   });
 
   it("fully paid PI has amountDue 0.00 and canClaim false", async () => {
@@ -395,6 +397,8 @@ describe("GET /api/v1/public/pay/:shareToken", () => {
     expect(res.body.approvedPaid).toBe("10000.00");
     expect(res.body.paidStatus).toBe("FULLY_PAID");
     expect(res.body.canClaim).toBe(false);
+    expect(res.body.upiUri).toBeNull();
+    expect(res.body.qrDataUrl).toBeNull();
   });
 
   it("pending CLAIMED payment sets claimPending true and canClaim false", async () => {

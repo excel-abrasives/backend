@@ -882,6 +882,14 @@ describe("GET /api/v1/exports/:resource.csv", () => {
     );
     expect(duplicate.status).toBe(400);
 
+    const reversed = await withCookie(
+      request(app).get(`${API}/exports/customers.csv?from=2026-03-01&to=2026-02-01`),
+      managerCookie,
+    );
+    expect(reversed.status).toBe(400);
+    expect(reversed.body.error.code).toBe("VALIDATION_ERROR");
+    expect(reversed.body.error.details.from).toBeTruthy();
+
     // No audit row for rejected requests.
     expect(await prisma.auditLog.count({ where: { entityType: "export" } })).toBe(0);
   });

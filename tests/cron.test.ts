@@ -388,6 +388,12 @@ describe("POST /api/v1/cron/overdue", () => {
       meta: { overdue: 2, notifications: 4 },
     });
     expect(auditRow!.ip).toBeTruthy();
+
+    // Second run on the same IST day is idempotent: no duplicate notifications.
+    const second = await cronRequest("overdue");
+    expect(second.status).toBe(200);
+    expect(second.body).toEqual({ overdue: 2, notifications: 0 });
+    expect(await prisma.notification.count({ where: { type: "pi.overdue" } })).toBe(4);
   });
 });
 

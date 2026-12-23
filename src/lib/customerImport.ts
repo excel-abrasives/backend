@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { isValidMobile, normalizeMobile } from "./mobile.js";
+
+export { isValidMobile, normalizeMobile };
 
 export const MAX_IMPORT_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_IMPORT_ROWS = 2000;
@@ -158,14 +161,6 @@ export function parseCsv(input: string): string[][] {
     rows.push(row);
   }
   return rows;
-}
-
-export function normalizeMobile(raw: string): string {
-  return raw.trim().replace(/[\s\-().+]/g, "");
-}
-
-export function isValidMobile(normalized: string): boolean {
-  return /^\d{3,20}$/.test(normalized);
 }
 
 export interface RawSheetRow {

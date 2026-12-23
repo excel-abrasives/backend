@@ -7,6 +7,7 @@ import { param } from "../lib/http.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
 import { newId } from "../lib/ulid.js";
 import { deriveUniqueSlug, withDerivedSlugRetry } from "../lib/slug.js";
+import { escapeLike } from "../lib/search.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
 import { audit } from "../services/audit.js";
@@ -379,11 +380,12 @@ export function createAdminCatalogueRouter(): Router {
 
       const and: Prisma.ProductWhereInput[] = [];
       if (q !== undefined) {
+        const needle = escapeLike(q);
         and.push({
           OR: [
-            { name: { contains: q } },
-            { tagline: { contains: q } },
-            { slug: { contains: q } },
+            { name: { contains: needle } },
+            { tagline: { contains: needle } },
+            { slug: { contains: needle } },
           ],
         });
       }

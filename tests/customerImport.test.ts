@@ -605,4 +605,47 @@ describe("CSV import, validation limits and empty commit", () => {
     expect(second.status).toBe(429);
     expect(second.body.error.code).toBe("RATE_LIMITED");
   });
+
+  it("matches normalised mobiles on both sides, including legacy formatted stored values", async () => {
+    const legacyId = newId();
+    await prisma.customer.create({
+      data: {
+        id: legacyId,
+        name: "Legacy Formatted Co",
+        mobile: "+91 (98123)-456.70",
+        billingAddress: "Legacy Address",
+        dispatchRule: "ADVANCE",
+        createdBy: adminId,
+      },
+    });
+    const csv = Buffer.from(
+      "Name,Address,Contact\nLegacy Update Co,New Address,919812345670\n",
+    );
+    const preview = await importUpload(app, adminCookie, csv, "legacy.csv", {
+      mode: "preview",
+    });
+    expect(preview.status).toBe(200);
+    expect(preview.body.updateCount).toBe(1);
+    expect(preview.body.rows[0]).toMatchObject({
+      status: "UPDATE",
+      mobile: "919812345670",
+      existingCustomerId: legacyId,
+    });
+  });
+
+  it("serialises concurrent commits for the same mobile: one created, one updated, one row", async () => {
+    const csv = Buffer.from(
+      "Name,Address,Contact\nConcurrent Co,Concurrent Address,+91 97000 05555\n",
+    );
+    const [a, b] = await Promise.all([
+      importUpload(app, adminCookie, csv, "concurrent-a.csv", { mode: "commit" }),
+      importUpload(app, adminCookie, csv, "concurrent-b.csv", { mode: "commit" }),
+    ]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    const counts = [a.body.created, b.body.created].sort((x, y) => x - y);
+    expect(counts).toEqual([0, 1]);
+    const updated = [a.body.updated, b.body.updated].sort((x, y) => x - y);
+    expect(updated).toEqual([0, 1]);
+    expect(await prisma.customer.count({ where: { mobile: "919700005555" } })).toBe(1);
+  });
 });

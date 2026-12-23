@@ -934,13 +934,46 @@ describe("pages + redirects", () => {
     expect(del.status).toBe(204);
   });
 
-  it("redirects CRUD; invalid fromPath 400; duplicate 409", async () => {
+  it("redirects CRUD; invalid fromPath 400; duplicate 409; rejects external/protocol-relative targets", async () => {
     const invalid = await withCookie(request(app).post("/api/v1/admin/redirects"), adminCookie).send({
       fromPath: "no-slash",
       toPath: "/products/x",
     });
     expect(invalid.status).toBe(400);
     expect(invalid.body.error.details.fromPath).toBeTruthy();
+
+    for (const bad of [
+      "javascript:alert(1)",
+      "data:text/html,x",
+      "https://evil.test/x",
+      "//evil.test",
+      "/a\\b",
+      "/a\u0000b",
+      "/a\nb",
+    ]) {
+      const badTo = await withCookie(
+        request(app).post("/api/v1/admin/redirects"),
+        adminCookie,
+      ).send({ fromPath: "/old-bad", toPath: bad });
+      expect(badTo.status).toBe(400);
+      expect(badTo.body.error.code).toBe("VALIDATION_ERROR");
+      expect(badTo.body.error.details.toPath).toBeTruthy();
+
+      const badFrom = await withCookie(
+        request(app).post("/api/v1/admin/redirects"),
+        adminCookie,
+      ).send({ fromPath: bad, toPath: "/products" });
+      expect(badFrom.status).toBe(400);
+      expect(badFrom.body.error.code).toBe("VALIDATION_ERROR");
+      expect(badFrom.body.error.details.fromPath).toBeTruthy();
+    }
+
+    const badPatch = await withCookie(
+      request(app).patch("/api/v1/admin/redirects/01JUNKNOWNREDIRECT000000000"),
+      adminCookie,
+    ).send({ toPath: "//evil.test" });
+    expect(badPatch.status).toBe(400);
+    expect(badPatch.body.error.details.toPath).toBeTruthy();
 
     const created = await withCookie(request(app).post("/api/v1/admin/redirects"), adminCookie).send({
       fromPath: "/old-promo",

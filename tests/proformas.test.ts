@@ -619,6 +619,28 @@ describe("POST /api/v1/proformas — create DRAFT", () => {
     expect(arraySpec.status).toBe(400);
     expect(arraySpec.body.error.details["items.0.spec"]).toBeTruthy();
 
+    // Computed line/total overflow above DECIMAL(12,2) returns field details, not Invalid request.
+    const lineOverflow = await createDraft(exec1Cookie, {
+      items: [itemBody({ qty: "999999999.999", rate: "9999999999.99", taxPct: "18.00" })],
+    });
+    expect(lineOverflow.status).toBe(400);
+    expect(lineOverflow.body.error.code).toBe("VALIDATION_ERROR");
+    expect(lineOverflow.body.error.details.items).toBe(
+      "Total exceeds the maximum allowed amount",
+    );
+
+    const totalOverflow = await createDraft(exec1Cookie, {
+      items: [
+        itemBody({ qty: "1.000", rate: "6000000000.00", taxPct: "0.00" }),
+        itemBody({ qty: "1.000", rate: "6000000000.00", taxPct: "0.00" }),
+      ],
+    });
+    expect(totalOverflow.status).toBe(400);
+    expect(totalOverflow.body.error.code).toBe("VALIDATION_ERROR");
+    expect(totalOverflow.body.error.details.items).toBe(
+      "Total exceeds the maximum allowed amount",
+    );
+
     const nullSpec = await createDraft(exec1Cookie, {
       items: [itemBody({ spec: null })],
     });

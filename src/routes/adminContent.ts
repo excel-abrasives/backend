@@ -57,15 +57,30 @@ const pagePatchSchema = z
   })
   .strict();
 
+function isInternalPath(value: string): boolean {
+  if (!value.startsWith("/") || value.startsWith("//")) return false;
+  if (value.includes("\\")) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
+
+function internalPathField() {
+  return z
+    .string()
+    .trim()
+    .min(1)
+    .max(255)
+    .refine(isInternalPath, "Must be an internal path starting with /");
+}
+
 const redirectCreateSchema = z
   .object({
-    fromPath: z
-      .string()
-      .trim()
-      .min(1)
-      .max(255)
-      .refine((value) => value.startsWith("/"), "fromPath must start with /"),
-    toPath: z.string().trim().min(1).max(255),
+    fromPath: internalPathField(),
+    toPath: internalPathField(),
     statusCode: z.number().int().min(301).max(308).optional().default(301),
     note: nullableString(255),
   })
@@ -73,14 +88,8 @@ const redirectCreateSchema = z
 
 const redirectPatchSchema = z
   .object({
-    fromPath: z
-      .string()
-      .trim()
-      .min(1)
-      .max(255)
-      .refine((value) => value.startsWith("/"), "fromPath must start with /")
-      .optional(),
-    toPath: z.string().trim().min(1).max(255).optional(),
+    fromPath: internalPathField().optional(),
+    toPath: internalPathField().optional(),
     statusCode: z.number().int().min(301).max(308).optional(),
     note: nullableString(255),
   })

@@ -7,6 +7,8 @@ import { param } from "../lib/http.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
 import { validateDecimalInput, type DecimalInputOptions } from "../lib/money.js";
 import { newId } from "../lib/ulid.js";
+import { isValidMobile, normalizeMobile } from "../lib/mobile.js";
+import { escapeLike } from "../lib/search.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import {
   canAssignCustomers,
@@ -77,11 +79,23 @@ const creditLimitSchema = optionalNullableDecimal({
   scale: 2,
 });
 
+const mobileSchema = z.string().transform((value, ctx) => {
+  const normalized = normalizeMobile(value);
+  if (!isValidMobile(normalized)) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Enter a valid mobile number (3-20 digits)",
+    });
+    return z.NEVER;
+  }
+  return normalized;
+});
+
 const createSchema = z
   .object({
     name: z.string().trim().min(1).max(160),
     contactPerson: optionalNullableText(120),
-    mobile: z.string().trim().min(3).max(20),
+    mobile: mobileSchema,
     email: optionalNullableEmail(),
     billingAddress: z.string().trim().min(1).max(4000),
     gstin: optionalNullableText(20),
@@ -100,7 +114,7 @@ const patchSchema = z
   .object({
     name: z.string().trim().min(1).max(160).optional(),
     contactPerson: optionalNullableText(120),
-    mobile: z.string().trim().min(3).max(20).optional(),
+    mobile: mobileSchema.optional(),
     email: optionalNullableEmail(),
     billingAddress: z.string().trim().min(1).max(4000).optional(),
     gstin: optionalNullableText(20),
@@ -174,10 +188,15 @@ function scopedCustomerWhereReq(req: Request, id: string): Prisma.CustomerWhereI
 
 const requireSalesWorkOrAssign: RequestHandler = (req, _res, next) => {
   const auth = req.auth!;
-  if (
-    auth.permissions.includes("sales.work") ||
-    auth.permissions.includes("customers.assign")
-  ) {
+  if (auth.permissions.includes("sales.work")) return next();
+  if (auth.permissions.includes("customers.assign")) {
+    const raw = req.body as unknown;
+    if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+      const hasNonOwnerField = Object.keys(raw as Record<string, unknown>).some(
+        (key) => key !== "ownerId",
+      );
+      if (hasNonOwnerField) return next(forbidden("Missing permission: sales.work"));
+    }
     return next();
   }
   next(forbidden("Missing permission: sales.work"));
@@ -202,7 +221,8 @@ export function createCustomersRouter(): Router {
         and.push(scopeWhere);
       }
       if (q !== undefined) {
-        and.push({ OR: [{ name: { contains: q } }, { mobile: { contains: q } }] });
+        const needle = escapeLike(q);
+        and.push({ OR: [{ name: { contains: needle } }, { mobile: { contains: needle } }] });
       }
       if (active !== undefined) {
         and.push({ isActive: active });

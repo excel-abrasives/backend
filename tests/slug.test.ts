@@ -94,7 +94,7 @@ describe("deriveUniqueSlug", () => {
 });
 
 describe("withDerivedSlugRetry", () => {
-  it("retries a derived-slug create once after P2002", async () => {
+  it("retries a derived-slug create after P2002", async () => {
     let calls = 0;
     const result = await withDerivedSlugRetry(true, async () => {
       calls += 1;
@@ -103,6 +103,31 @@ describe("withDerivedSlugRetry", () => {
     });
     expect(result).toBe("ok");
     expect(calls).toBe(2);
+  });
+
+  it("retries many concurrent collisions (up to the bounded cap) and can exhaust", async () => {
+    let calls = 0;
+    const result = await withDerivedSlugRetry(true, async () => {
+      calls += 1;
+      if (calls <= 8) throw Object.assign(new Error("duplicate"), { code: "P2002" });
+      return "ok";
+    });
+    expect(result).toBe("ok");
+    expect(calls).toBe(9);
+
+    let exhaustCalls = 0;
+    const err = Object.assign(new Error("duplicate"), { code: "P2002" });
+    await expect(
+      withDerivedSlugRetry(
+        true,
+        async () => {
+          exhaustCalls += 1;
+          throw err;
+        },
+        4,
+      ),
+    ).rejects.toBe(err);
+    expect(exhaustCalls).toBe(4);
   });
 
   it("does not retry explicit slugs", async () => {

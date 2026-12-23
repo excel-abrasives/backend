@@ -307,18 +307,24 @@ describe("D-53 sales.work", () => {
     ).toBe(0);
   });
 
-  it("allows MANAGER (customers.assign) to PATCH a customer with notes and ownerId, but not create customers/PIs", async () => {
-    const patched = await withCookie(
+  it("lets MANAGER (customers.assign) PATCH only ownerId, not other customer fields or create customers/PIs", async () => {
+    expectSalesWorkForbidden(
+      await withCookie(
+        request(app).patch(`${API}/customers/${targetCustomerId}`),
+        managerCookie,
+      ).send({ notes: "Manager note", gstin: "06ABCDE1234F1Z5" }),
+    );
+
+    const assignOnly = await withCookie(
       request(app).patch(`${API}/customers/${targetCustomerId}`),
       managerCookie,
-    ).send({ notes: "Manager note", ownerId: execId, gstin: "06ABCDE1234F1Z5" });
-    expect(patched.status).toBe(200);
-    expect(patched.body).toMatchObject({
+    ).send({ ownerId: execId });
+    expect(assignOnly.status).toBe(200);
+    expect(assignOnly.body).toMatchObject({
       id: targetCustomerId,
-      notes: "Manager note",
-      gstin: "06ABCDE1234F1Z5",
       owner: { id: execId },
     });
+    expect(assignOnly.body.notes).toBeNull();
 
     expectSalesWorkForbidden(
       await withCookie(request(app).post(`${API}/customers`), managerCookie).send(

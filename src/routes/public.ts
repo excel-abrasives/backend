@@ -7,6 +7,7 @@ import { conflict, notFound, validationError } from "../lib/errors.js";
 import { todayIstDate } from "../lib/dates.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
 import { formatMoney } from "../lib/money.js";
+import { escapeLike } from "../lib/search.js";
 import { param } from "../lib/http.js";
 import { hashToken } from "../lib/tokens.js";
 import { newId } from "../lib/ulid.js";
@@ -262,11 +263,12 @@ export function createPublicRouter(
 
       const and: Prisma.ProductWhereInput[] = [];
       if (q !== undefined) {
+        const needle = escapeLike(q);
         and.push({
           OR: [
-            { name: { contains: q } },
-            { tagline: { contains: q } },
-            { slug: { contains: q } },
+            { name: { contains: needle } },
+            { tagline: { contains: needle } },
+            { slug: { contains: needle } },
           ],
         });
       }
@@ -518,13 +520,16 @@ export function createPublicRouter(
       const claimPending = proforma.payments.some((payment) => payment.status === "CLAIMED");
       const canClaim =
         amountDue.gt(0) && proforma.status !== "CANCELLED" && !claimPending;
-      const upiUri = buildUpiUri({
-        upiVpa: settings.payment.upiVpa,
-        payeeName: settings.payment.payeeName,
-        amountDue: amountDueStr,
-        piNo: proforma.piNo ?? "",
-        upiNoteTemplate: settings.payment.upiNoteTemplate,
-      });
+      const paymentPayable = proforma.status === "ISSUED" && amountDue.gt(0);
+      const upiUri = paymentPayable
+        ? buildUpiUri({
+            upiVpa: settings.payment.upiVpa,
+            payeeName: settings.payment.payeeName,
+            amountDue: amountDueStr,
+            piNo: proforma.piNo ?? "",
+            upiNoteTemplate: settings.payment.upiNoteTemplate,
+          })
+        : null;
       const qrDataUrl = upiUri ? await generateQrDataUrl(upiUri) : null;
 
       res.status(200).json({

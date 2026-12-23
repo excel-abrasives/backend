@@ -780,6 +780,21 @@ describe("GET and PATCH /api/v1/visits/:id", () => {
     ).send({ checkedOutAt: "nope" });
     expect(badDate.status).toBe(400);
     expect(badDate.body.error.details.checkedOutAt).toBeTruthy();
+
+    const earlierCheckout = await withCookie(
+      request(app).patch(`${API}/visits/${id}`),
+      exec1Cookie,
+    ).send({ checkedOutAt: "2026-12-01T09:00:00.000Z" });
+    expect(earlierCheckout.status).toBe(400);
+    expect(earlierCheckout.body.error.code).toBe("VALIDATION_ERROR");
+    expect(earlierCheckout.body.error.details.checkedOutAt).toBeTruthy();
+
+    const clearedCheckout = await withCookie(
+      request(app).patch(`${API}/visits/${id}`),
+      exec1Cookie,
+    ).send({ checkedOutAt: null });
+    expect(clearedCheckout.status).toBe(200);
+    expect(clearedCheckout.body.checkedOutAt).toBeNull();
   });
 });
 
@@ -904,6 +919,22 @@ describe("POST /api/v1/visits/:id/photos and file serving", () => {
         where: { action: "visit.photo_uploaded", entityId: first.body.id },
       }),
     ).toBe(1);
+  });
+
+  it("scopes photo idempotency keys to the visit id (reuse on another visit is 409)", async () => {
+    const visit1 = await createVisit(exec1Cookie, { placeName: "Photo Scope One" });
+    const visit2 = await createVisit(exec1Cookie, { placeName: "Photo Scope Two" });
+    expect(visit1.status).toBe(201);
+    expect(visit2.status).toBe(201);
+    const key = "photo-cross-visit-key";
+
+    const first = await uploadPhoto(exec1Cookie, visit1.body.id as string, { idemKey: key });
+    expect(first.status).toBe(201);
+
+    const cross = await uploadPhoto(exec1Cookie, visit2.body.id as string, { idemKey: key });
+    expect(cross.status).toBe(409);
+    expect(cross.body.error.code).toBe("CONFLICT");
+    expect(await prisma.visitPhoto.count({ where: { visitId: visit2.body.id } })).toBe(0);
   });
 
   it("rejects non-JPEG, oversized, incomplete and invalid-field uploads", async () => {

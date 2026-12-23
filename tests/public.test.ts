@@ -586,6 +586,14 @@ describe("GET /public/products", () => {
     const hidden = await request(app).get(`${API}/products?q=Secret`);
     expect(hidden.status).toBe(200);
     expect(hidden.body).toEqual({ items: [], nextCursor: null });
+
+    // % and _ are literal, never LIKE wildcards.
+    const percent = await request(app).get(`${API}/products?q=%25`);
+    expect(percent.status).toBe(200);
+    expect(percent.body).toEqual({ items: [], nextCursor: null });
+    const underscore = await request(app).get(`${API}/products?q=_`);
+    expect(underscore.status).toBe(200);
+    expect(underscore.body).toEqual({ items: [], nextCursor: null });
   });
 
   it("paginates with a keyset cursor: limit=2 page 1 has nextCursor, page 2 has the rest, no duplicates", async () => {

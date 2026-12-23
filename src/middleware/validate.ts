@@ -2,8 +2,45 @@ import type { NextFunction, Request, Response } from "express";
 import { z, ZodError, type ZodType } from "zod";
 import { AppError, validationError } from "../lib/errors.js";
 
+function humanZodMessage(issue: ZodError["issues"][number]): string {
+  const raw = issue as unknown as Record<string, unknown>;
+  const code = typeof raw.code === "string" ? raw.code : "";
+  const origin = typeof raw.origin === "string" ? raw.origin : undefined;
+  const message = issue.message;
+  const looksDefault =
+    /^(Too big:|Too small:|Invalid input:|Invalid option:|Invalid enum value:|Unrecognized key:)/.test(
+      message,
+    ) || message === "Invalid email address";
+  if (!looksDefault) return message;
+
+  switch (code) {
+    case "too_big": {
+      const maximum = String(raw.maximum);
+      if (origin === "string") return `Must be at most ${maximum} characters`;
+      if (origin === "array" || origin === "set") return `Must be at most ${maximum} items`;
+      return `Must be at most ${maximum}`;
+    }
+    case "too_small": {
+      const minimum = String(raw.minimum);
+      if (origin === "string") return `Must be at least ${minimum} characters`;
+      if (origin === "array" || origin === "set") return `Must be at least ${minimum} items`;
+      return `Must be at least ${minimum}`;
+    }
+    case "invalid_format":
+      if (raw.format === "email") return "Enter a valid email address";
+      return message;
+    case "invalid_type":
+      return "Invalid value";
+    case "invalid_enum_value":
+    case "invalid_value":
+      return "Choose a valid option";
+    default:
+      return message;
+  }
+}
+
 function zodDetails(error: ZodError): Record<string, unknown> {
-  const details: Record<string, unknown> = {};
+  const details = Object.create(null) as Record<string, unknown>;
   for (const issue of error.issues) {
     if (issue.code === "unrecognized_keys") {
       for (const key of issue.keys) {
@@ -13,7 +50,7 @@ function zodDetails(error: ZodError): Record<string, unknown> {
       continue;
     }
     const key = issue.path.length ? issue.path.join(".") : "_root";
-    details[key] = issue.message;
+    details[key] = humanZodMessage(issue);
   }
   return details;
 }

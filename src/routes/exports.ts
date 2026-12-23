@@ -1,7 +1,7 @@
 import { Router, type Request } from "express";
 import { z } from "zod";
 import { prisma } from "../db.js";
-import { notFound } from "../lib/errors.js";
+import { notFound, validationError } from "../lib/errors.js";
 import { formatMoney, formatMoneyNullable } from "../lib/money.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import {
@@ -300,6 +300,11 @@ export function createExportsRouter(): Router {
       if (!isExportResource(resource)) throw notFound();
 
       const query = parseOrThrow(querySchema, req.query);
+      if (query.from !== undefined && query.to !== undefined && query.from > query.to) {
+        throw validationError("Validation failed", {
+          from: "Must be on or before to",
+        });
+      }
       const rows = await buildRows(
         resource,
         dateRange(query.from, query.to),

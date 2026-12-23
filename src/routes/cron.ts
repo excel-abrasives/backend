@@ -5,13 +5,13 @@ import { config } from "../config.js";
 import { prisma } from "../db.js";
 import { unauthenticated } from "../lib/errors.js";
 import { formatMoney } from "../lib/money.js";
+import { istDayRange } from "./dashboard.js";
 import type { AppLimiters } from "../middleware/rateLimit.js";
 import { audit } from "../services/audit.js";
 import { sendDigestEmail, type DigestCounts } from "../services/email.js";
 import { createNotifications } from "../services/notifications.js";
 import { computePaid } from "../services/proformas.js";
 import { deleteFile, listFiles } from "../services/storage.js";
-import { istDayRange } from "./dashboard.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STALE_DRAFT_DAYS = 30;
@@ -147,10 +147,22 @@ export function createCronRouter(limiters: AppLimiters | null = null): Router {
       const now = new Date();
       const overdue = await findOverdueProformas(now);
       const recipients = (await managerAdminRecipients()).map((u) => u.id);
+      const { start } = istDayRange(now);
 
       let notificationRows = 0;
       for (const pi of overdue) {
-        const userIds = await createNotifications(prisma, recipients, {
+        const alreadyNotified = await prisma.notification.findMany({
+          where: {
+            type: "pi.overdue",
+            entityType: "proforma",
+            entityId: pi.id,
+            createdAt: { gte: start },
+          },
+          select: { userId: true },
+        });
+        const notifiedIds = new Set(alreadyNotified.map((row) => row.userId));
+        const pending = recipients.filter((id) => !notifiedIds.has(id));
+        const userIds = await createNotifications(prisma, pending, {
           type: "pi.overdue",
           title: "Payment overdue",
           body: `${pi.piNo ?? ""} — ${pi.customerName}: Rs. ${formatMoney(pi.outstanding)} overdue`,

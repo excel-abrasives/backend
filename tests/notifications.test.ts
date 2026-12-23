@@ -149,6 +149,12 @@ describe("Authentication", () => {
     ).send();
     expect(readAll.status).toBe(401);
 
+    const clearAll = await anonMutation(
+      request(app).delete(`${API}/notifications`),
+    ).send();
+    expect(clearAll.status).toBe(401);
+    expect(clearAll.body.error.code).toBe("UNAUTHENTICATED");
+
     const register = await anonMutation(request(app).post(`${API}/devices`)).send({
       fcmToken: "tok",
       platform: "ANDROID",
@@ -553,5 +559,86 @@ describe("P17 hardening: strict empty body on read actions", () => {
 
     const row = await prisma.notification.findUniqueOrThrow({ where: { id: id3 } });
     expect(row.readAt).toBeNull();
+  });
+});
+
+describe("DELETE /api/v1/notifications (D-55 clear all read)", () => {
+  it("deletes only the caller's read notifications; unread are preserved; idempotent 204", async () => {
+    await prisma.notification.deleteMany({});
+    const readA = await seedNotification({
+      userId: userAId,
+      readAt: new Date("2026-04-01T00:00:00.000Z"),
+      createdAt: new Date("2026-04-01T00:00:00.000Z"),
+    });
+    const unreadA = await seedNotification({
+      userId: userAId,
+      createdAt: new Date("2026-04-02T00:00:00.000Z"),
+    });
+    const readB = await seedNotification({
+      userId: userBId,
+      readAt: new Date("2026-04-01T00:00:00.000Z"),
+      createdAt: new Date("2026-04-01T00:00:00.000Z"),
+    });
+
+    const first = await withCookie(
+      request(app).delete(`${API}/notifications`),
+      userACookie,
+    ).send();
+    expect(first.status).toBe(204);
+    expect(first.text).toBe("");
+
+    const remainingA = await prisma.notification.findMany({ where: { userId: userAId } });
+    expect(remainingA.map((r) => r.id)).toEqual([unreadA]);
+    expect(await prisma.notification.count({ where: { id: readA } })).toBe(0);
+    expect(await prisma.notification.count({ where: { id: readB } })).toBe(1);
+
+    const repeat = await withCookie(
+      request(app).delete(`${API}/notifications`),
+      userACookie,
+    ).send();
+    expect(repeat.status).toBe(204);
+    expect(await prisma.notification.count({ where: { userId: userAId } })).toBe(1);
+  });
+
+  it("clears the whole inbox once everything is read and accepts empty/{} bodies only", async () => {
+    await prisma.notification.deleteMany({});
+    await seedNotification({
+      userId: userAId,
+      readAt: new Date("2026-04-05T00:00:00.000Z"),
+      createdAt: new Date("2026-04-05T00:00:00.000Z"),
+    });
+    await seedNotification({
+      userId: userAId,
+      readAt: new Date("2026-04-06T00:00:00.000Z"),
+      createdAt: new Date("2026-04-06T00:00:00.000Z"),
+    });
+    const other = await seedNotification({
+      userId: userBId,
+      readAt: new Date("2026-04-06T00:00:00.000Z"),
+      createdAt: new Date("2026-04-06T00:00:00.000Z"),
+    });
+
+    const withBody = await withCookie(
+      request(app).delete(`${API}/notifications`),
+      userACookie,
+    ).send({ extra: 1 });
+    expect(withBody.status).toBe(400);
+    expect(withBody.body.error.code).toBe("VALIDATION_ERROR");
+    expect(withBody.body.error.details.extra).toBe("Unknown field");
+    expect(await prisma.notification.count({ where: { userId: userAId } })).toBe(2);
+
+    const empty = await withCookie(
+      request(app).delete(`${API}/notifications`),
+      userACookie,
+    ).send({});
+    expect(empty.status).toBe(204);
+    expect(await prisma.notification.count({ where: { userId: userAId } })).toBe(0);
+    expect(await prisma.notification.count({ where: { id: other } })).toBe(1);
+
+    const again = await withCookie(
+      request(app).delete(`${API}/notifications`),
+      userACookie,
+    ).send();
+    expect(again.status).toBe(204);
   });
 });

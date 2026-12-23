@@ -284,10 +284,19 @@ describe("CSRF tightening", () => {
     expect(login.status).toBe(200);
     const accessToken = login.body.accessToken as string;
 
-    const res = await request(app)
+    const same = await request(app)
       .post("/api/v1/auth/change-password")
       .set("Authorization", `Bearer ${accessToken}`)
       .send({ currentPassword: ALPHA_PASSWORD, newPassword: ALPHA_PASSWORD });
+    expect(same.status).toBe(400);
+    expect(same.body.error.details.newPassword).toBe(
+      "New password must be different from the current password",
+    );
+
+    const res = await request(app)
+      .post("/api/v1/auth/change-password")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .send({ currentPassword: ALPHA_PASSWORD, newPassword: "HardenAlphaPass456!" });
     expect(res.status).toBe(204);
   });
 

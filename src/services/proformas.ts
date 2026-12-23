@@ -4,6 +4,19 @@ import { validationError } from "../lib/errors.js";
 import { formatMoney, formatMoneyNullable, roundHalfUp } from "../lib/money.js";
 
 const ZERO = new Prisma.Decimal(0);
+const MAX_MONEY = new Prisma.Decimal("9999999999.99");
+const OVERFLOW_MESSAGE = "Total exceeds the maximum allowed amount";
+
+function checkMoneyLimit(
+  details: Record<string, unknown>,
+  field: string,
+  value: Prisma.Decimal,
+): void {
+  if (value.gt(MAX_MONEY)) {
+    details[field] = OVERFLOW_MESSAGE;
+    details.items = OVERFLOW_MESSAGE;
+  }
+}
 
 export const proformaDetailInclude = {
   customer: true,
@@ -422,11 +435,21 @@ export async function resolveItems(
     throw validationError("Validation failed", details);
   }
 
-  return inputs.map((item, index) => {
+  const computed = inputs.map((item, index) => {
     const lineTotal = roundHalfUp(item.qty.mul(item.rate), 2);
     const taxAmount = roundHalfUp(lineTotal.mul(item.taxPct).div(100), 2);
+    const overflow: Record<string, unknown> = {};
+    checkMoneyLimit(overflow, `items.${index}.lineTotal`, lineTotal);
+    if (Object.keys(overflow).length > 0) {
+      details[`items.${index}.lineTotal`] = OVERFLOW_MESSAGE;
+      details.items = OVERFLOW_MESSAGE;
+    }
     return { ...item, lineTotal, taxAmount, sortIndex: index };
   });
+  if (Object.keys(details).length > 0) {
+    throw validationError("Validation failed", details);
+  }
+  return computed;
 }
 
 export function computeTotals(items: ComputedItem[]): Totals {
@@ -438,6 +461,13 @@ export function computeTotals(items: ComputedItem[]): Totals {
   }
   const discountTotal = ZERO;
   const total = subtotal.minus(discountTotal).plus(taxTotal);
+  const details: Record<string, unknown> = {};
+  checkMoneyLimit(details, "subtotal", subtotal);
+  checkMoneyLimit(details, "taxTotal", taxTotal);
+  checkMoneyLimit(details, "total", total);
+  if (Object.keys(details).length > 0) {
+    throw validationError("Validation failed", details);
+  }
   return { subtotal, discountTotal, taxTotal, total };
 }
 

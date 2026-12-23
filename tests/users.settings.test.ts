@@ -3,7 +3,7 @@ import request from "supertest";
 import type { Express } from "express";
 import { createApp } from "../src/app.js";
 import { prisma } from "../src/db.js";
-import { ALL_PERMISSIONS } from "../src/lib/permissions.js";
+import { ALL_PERMISSIONS, ROLE_DEFAULT_PERMISSIONS } from "../src/lib/permissions.js";
 import { newId } from "../src/lib/ulid.js";
 import { hashPassword } from "../src/services/auth.js";
 import { resetDb } from "./db.js";
@@ -350,6 +350,59 @@ describe("users", () => {
     ).send({ email: null, name: "Phone User 2" });
     expect(clearEmail.status).toBe(200);
     expect(clearEmail.body.email).toBeNull();
+  });
+
+  it("role change without permissions resets stored permissions to the new role defaults; explicit permissions win", async () => {
+    const created = await withCookie(request(app).post("/api/v1/users"), adminCookie).send({
+      name: "Demote Me",
+      email: "demote@test.local",
+      role: "ADMIN",
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+    const temp = created.body.temporaryPassword as string;
+    expect(created.body.permissions).toEqual(ALL_PERMISSIONS);
+
+    const demoted = await withCookie(
+      request(app).patch(`/api/v1/users/${id}`),
+      adminCookie,
+    ).send({ role: "EDITOR" });
+    expect(demoted.status).toBe(200);
+    expect(demoted.body.role).toBe("EDITOR");
+    expect(demoted.body.permissions).toEqual(ROLE_DEFAULT_PERMISSIONS.EDITOR);
+
+    const stored = await prisma.user.findUniqueOrThrow({ where: { id } });
+    expect(stored.permissions).toEqual(ROLE_DEFAULT_PERMISSIONS.EDITOR);
+
+    const loginRes = await request(app)
+      .post("/api/v1/auth/login")
+      .set("X-Requested-With", "fetch")
+      .set("Origin", ORIGIN)
+      .send({ email: "demote@test.local", password: temp });
+    expect(loginRes.status).toBe(200);
+    const cookie = extractCookie(loginRes, "ea_session")!;
+    // Temp password must be changed first; /auth/me still shows editor defaults.
+    const me = await request(app).get("/api/v1/auth/me").set("Cookie", cookie);
+    expect(me.status).toBe(200);
+    expect(me.body.user.mustChangePassword).toBe(true);
+    expect(me.body.permissions).toEqual(ROLE_DEFAULT_PERMISSIONS.EDITOR);
+
+    const auditRow = await prisma.auditLog.findFirst({
+      where: { action: "user.permission_changed", entityId: id },
+      orderBy: { createdAt: "desc" },
+    });
+    expect(auditRow).toBeTruthy();
+    expect(auditRow!.meta).toEqual({
+      before: ALL_PERMISSIONS,
+      after: ROLE_DEFAULT_PERMISSIONS.EDITOR,
+    });
+
+    const explicit = await withCookie(
+      request(app).patch(`/api/v1/users/${id}`),
+      adminCookie,
+    ).send({ role: "MANAGER", permissions: ["proformas.view_all"] });
+    expect(explicit.status).toBe(200);
+    expect(explicit.body.permissions).toEqual(["proformas.view_all"]);
   });
 
   it("deactivating a user revokes their session and refresh tokens and audits user.deactivated", async () => {

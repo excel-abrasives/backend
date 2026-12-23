@@ -70,16 +70,26 @@ function isUniqueConstraintError(err: unknown): boolean {
   );
 }
 
-/** Retry a derived-slug create once when a concurrent insert wins the unique race. */
+/** Retry a derived-slug create on P2002 (bounded), re-deriving the next suffix each attempt. */
 export async function withDerivedSlugRetry<T>(
   derived: boolean,
   run: () => Promise<T>,
+  maxAttempts = 16,
 ): Promise<T> {
   if (!derived) return run();
-  try {
-    return await run();
-  } catch (err) {
-    if (!isUniqueConstraintError(err)) throw err;
-    return run();
+  let lastError: unknown;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      return await run();
+    } catch (err) {
+      if (!isUniqueConstraintError(err)) throw err;
+      lastError = err;
+      if (attempt < maxAttempts - 1) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, Math.min(10 * (attempt + 1), 80)),
+        );
+      }
+    }
   }
+  throw lastError;
 }
