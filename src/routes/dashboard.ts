@@ -1,8 +1,12 @@
 import { Router } from "express";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
-import { authenticate, canViewAllProformas } from "../middleware/auth.js";
-import { canSeeAllPayments, paymentScopeWhere } from "../services/payments.js";
+import { authenticate } from "../middleware/auth.js";
+import {
+  paymentScopeWhere,
+  proformaScopeWhere,
+  visitScopeWhere,
+} from "../lib/scope.js";
 import { computePaid } from "../services/proformas.js";
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
@@ -27,31 +31,27 @@ export function createDashboardRouter(): Router {
       const auth = req.auth!;
       const now = new Date();
       const { start, end } = istDayRange(now);
-      const canViewAll = canViewAllProformas(auth);
-      const canSeeDispatch =
-        auth.permissions.includes("dispatch.mark") || canViewAll;
-      const canViewAllV = auth.permissions.includes("visits.view_all");
       const canManageEnquiries = auth.permissions.includes("enquiries.manage");
 
       const todayPisWhere: Prisma.ProformaWhereInput = {
         createdAt: { gte: start, lt: end },
-        ...(canViewAll ? {} : { createdBy: auth.user.id }),
+        ...proformaScopeWhere(auth),
       };
 
       const awaitingWhere: Prisma.PaymentWhereInput = {
         status: "CLAIMED",
-        ...(canSeeAllPayments(auth) ? {} : paymentScopeWhere(auth)),
+        ...paymentScopeWhere(auth),
       };
 
       const dispatchWhere: Prisma.ProformaWhereInput = {
         status: "ISSUED",
         dispatch: { is: null },
-        ...(canSeeDispatch ? {} : { createdBy: auth.user.id }),
+        ...proformaScopeWhere(auth),
       };
 
       const visitsWhere: Prisma.VisitWhereInput = {
         checkedInAt: { gte: start, lt: end },
-        ...(canViewAllV ? {} : { execId: auth.user.id }),
+        ...visitScopeWhere(auth),
       };
 
       const [todayPis, awaitingApproval, dispatchRows, visitsToday, newEnquiries, myDrafts] =
@@ -72,7 +72,7 @@ export function createDashboardRouter(): Router {
             ? prisma.enquiry.count({ where: { status: "NEW" } })
             : Promise.resolve(0),
           prisma.proforma.count({
-            where: { createdBy: auth.user.id, status: "DRAFT" },
+            where: { ...proformaScopeWhere(auth), createdBy: auth.user.id, status: "DRAFT" },
           }),
         ]);
 

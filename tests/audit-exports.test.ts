@@ -149,7 +149,7 @@ beforeAll(async () => {
     email: "exp-manager@test.local",
     password: "ExpManagerPass123!",
     role: "MANAGER",
-    permissions: ["reports.export"],
+    permissions: ["reports.export", "proformas.view_all", "visits.view_all", "customers.assign"],
     name: managerName,
   });
   exec1Id = await createUser({
@@ -187,6 +187,7 @@ beforeAll(async () => {
       creditLimit: new Prisma.Decimal("100000.5"),
       creditDays: 30,
       isActive: true,
+      ownerId: exec1Id,
       createdBy: exec1Id,
       createdAt: new Date("2026-02-01T10:00:00.000Z"),
     },
@@ -204,6 +205,7 @@ beforeAll(async () => {
       stateCode: null,
       dispatchRule: "CREDIT",
       isActive: false,
+      ownerId: exec2Id,
       createdBy: exec2Id,
       createdAt: new Date("2026-03-01T10:00:00.000Z"),
     },
@@ -787,6 +789,61 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       to: "2026-02-28",
       rows: 1,
     });
+  });
+
+  it("scopes CSV exports to owned customers for callers without view_all", async () => {
+    const scopedId = await createUser({
+      email: "exp-scoped@test.local",
+      password: "ExpScopedPass123!",
+      role: "SALES_EXEC",
+      permissions: ["reports.export"],
+      name: "Scoped Exporter",
+    });
+    const scopedCookie = await login("exp-scoped@test.local", "ExpScopedPass123!");
+    const ownedCustomerId = newId();
+    await prisma.customer.create({
+      data: {
+        id: ownedCustomerId,
+        name: "Scoped Export Customer",
+        mobile: "9876500098",
+        billingAddress: "Faridabad",
+        ownerId: scopedId,
+        createdBy: scopedId,
+      },
+    });
+
+    const customersRes = await withCookie(
+      request(app).get(`${API}/exports/customers.csv`),
+      scopedCookie,
+    );
+    expect(customersRes.status).toBe(200);
+    expect(customersRes.text).toContain(ownedCustomerId);
+    expect(customersRes.text).not.toContain(customer1Id);
+    expect(customersRes.text).not.toContain(customer2Id);
+
+    const proformasRes = await withCookie(
+      request(app).get(`${API}/exports/proformas.csv`),
+      scopedCookie,
+    );
+    expect(proformasRes.status).toBe(200);
+    expect(proformasRes.text).not.toContain(pi1Id);
+    expect(proformasRes.text).not.toContain(pi2Id);
+
+    const paymentsRes = await withCookie(
+      request(app).get(`${API}/exports/payments.csv`),
+      scopedCookie,
+    );
+    expect(paymentsRes.status).toBe(200);
+    expect(paymentsRes.text).not.toContain(payment1Id);
+    expect(paymentsRes.text).not.toContain(payment2Id);
+
+    const visitsRes = await withCookie(
+      request(app).get(`${API}/exports/visits.csv`),
+      scopedCookie,
+    );
+    expect(visitsRes.status).toBe(200);
+    expect(visitsRes.text).not.toContain(visit1Id);
+    expect(visitsRes.text).not.toContain(visit2Id);
   });
 
   it("returns 404 for unknown resources/bad paths and 400 for bad query", async () => {

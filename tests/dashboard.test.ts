@@ -85,6 +85,7 @@ async function createCustomer(createdBy: string): Promise<string> {
       contactPerson: "Ravi Kumar",
       mobile: "9876500001",
       billingAddress: "12 Industrial Area, Faridabad",
+      ownerId: createdBy,
       createdBy,
     },
   });
@@ -163,12 +164,13 @@ async function createPayment(input: {
 async function createVisit(input: {
   execId: string;
   checkedInAt: Date;
+  customerId?: string | null;
 }): Promise<void> {
   await prisma.visit.create({
     data: {
       id: newId(),
       execId: input.execId,
-      customerId: null,
+      customerId: input.customerId ?? null,
       placeName: "Site A",
       lat: new Prisma.Decimal("28.4089123"),
       lng: new Prisma.Decimal("77.3177894"),
@@ -493,5 +495,46 @@ describe("GET /api/v1/dashboard", () => {
       myDrafts: 0,
     });
     expect(editorId).toBeTruthy();
+  });
+
+  it("scopes PI, payment and visit counts by customer ownership rather than creator", async () => {
+    const before1 = await withCookie(request(app).get(`${API}/dashboard`), exec1Cookie);
+    const before2 = await withCookie(request(app).get(`${API}/dashboard`), exec2Cookie);
+    expect([before1.status, before2.status]).toEqual([200, 200]);
+
+    const customerId = await createCustomer(exec1Id);
+    const proformaId = await createProforma({
+      customerId,
+      createdBy: exec2Id,
+      status: "ISSUED",
+      dispatchRule: "FULL",
+      total: "100000.00",
+    });
+    await createPayment({
+      proformaId,
+      customerId,
+      amount: "100.00",
+      status: "CLAIMED",
+      createdBy: exec2Id,
+    });
+    await createVisit({
+      execId: exec2Id,
+      checkedInAt: new Date(),
+      customerId,
+    });
+
+    const after1 = await withCookie(request(app).get(`${API}/dashboard`), exec1Cookie);
+    const after2 = await withCookie(request(app).get(`${API}/dashboard`), exec2Cookie);
+
+    expect(after1.body.todayPis - before1.body.todayPis).toBe(1);
+    expect(after1.body.awaitingApproval - before1.body.awaitingApproval).toBe(1);
+    expect(after1.body.visitsToday - before1.body.visitsToday).toBe(1);
+
+    // Created by exec2, but the customer is owned by exec1: exec2's scoped counts
+    // do not include the PI or payment claim.
+    expect(after2.body.todayPis - before2.body.todayPis).toBe(0);
+    expect(after2.body.awaitingApproval - before2.body.awaitingApproval).toBe(0);
+    // exec2 still sees their own visit today.
+    expect(after2.body.visitsToday - before2.body.visitsToday).toBe(1);
   });
 });

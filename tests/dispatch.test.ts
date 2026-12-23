@@ -107,6 +107,7 @@ async function createCustomerDirect(createdBy: string, name?: string): Promise<s
       stateCode: "06",
       dispatchRule: "ADVANCE",
       advancePctDefault: new Prisma.Decimal("50"),
+      ownerId: createdBy,
       createdBy,
     },
   });

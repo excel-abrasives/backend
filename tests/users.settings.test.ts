@@ -570,6 +570,34 @@ describe("users", () => {
     expect(await prisma.user.findUnique({ where: { id } })).not.toBeNull();
   });
 
+  it("DELETE refuses a deactivated user who only owns a customer (ownerId) without creating it", async () => {
+    const id = await createUserDirect({
+      email: "delete-owner-only@test.local",
+      password: "DeleteOwnerOnlyPass123!",
+      role: "SALES_EXEC",
+    });
+    await prisma.user.update({ where: { id }, data: { isActive: false } });
+    await prisma.customer.create({
+      data: {
+        id: newId(),
+        name: "Owner Only Customer",
+        mobile: "9999900002",
+        billingAddress: "Faridabad",
+        ownerId: id,
+        createdBy: adminId,
+      },
+    });
+
+    const res = await withCookie(request(app).delete(`/api/v1/users/${id}`), adminCookie);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toEqual({
+      code: "CONFLICT",
+      message: "User has business records and cannot be deleted",
+      details: { records: { customers: 1 } },
+    });
+    expect(await prisma.user.findUnique({ where: { id } })).not.toBeNull();
+  });
+
   it("DELETE removes a deactivated user with no records, cascades children, keeps audit history with NULL actor", async () => {
     const email = "delete-ok@test.local";
     const password = "DeleteOkPass123!";

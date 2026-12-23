@@ -2,6 +2,17 @@ import type { Customer, Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 import { formatMoneyNullable } from "../lib/money.js";
 
+export interface CustomerOwner {
+  id: string;
+  name: string;
+}
+
+export const customerInclude = {
+  owner: { select: { id: true, name: true } },
+} satisfies Prisma.CustomerInclude;
+
+export type CustomerRow = Customer & { owner: CustomerOwner | null };
+
 export interface CustomerResponse {
   id: string;
   name: string;
@@ -18,6 +29,7 @@ export interface CustomerResponse {
   notes: string | null;
   isActive: boolean;
   createdBy: string;
+  owner: CustomerOwner | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -32,6 +44,7 @@ export interface CustomerListItem {
   advancePctDefault: string | null;
   isActive: boolean;
   createdAt: string;
+  owner: CustomerOwner | null;
 }
 
 export interface CustomerDuplicate {
@@ -40,7 +53,7 @@ export interface CustomerDuplicate {
   mobile: string;
 }
 
-export function serializeCustomer(customer: Customer): CustomerResponse {
+export function serializeCustomer(customer: CustomerRow): CustomerResponse {
   return {
     id: customer.id,
     name: customer.name,
@@ -57,12 +70,13 @@ export function serializeCustomer(customer: Customer): CustomerResponse {
     notes: customer.notes,
     isActive: customer.isActive,
     createdBy: customer.createdBy,
+    owner: customer.owner ? { id: customer.owner.id, name: customer.owner.name } : null,
     createdAt: customer.createdAt.toISOString(),
     updatedAt: customer.updatedAt.toISOString(),
   };
 }
 
-export function serializeCustomerListItem(customer: Customer): CustomerListItem {
+export function serializeCustomerListItem(customer: CustomerRow): CustomerListItem {
   return {
     id: customer.id,
     name: customer.name,
@@ -73,6 +87,7 @@ export function serializeCustomerListItem(customer: Customer): CustomerListItem 
     advancePctDefault: formatMoneyNullable(customer.advancePctDefault),
     isActive: customer.isActive,
     createdAt: customer.createdAt.toISOString(),
+    owner: customer.owner ? { id: customer.owner.id, name: customer.owner.name } : null,
   };
 }
 

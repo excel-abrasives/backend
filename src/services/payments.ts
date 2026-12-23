@@ -1,6 +1,5 @@
 import type { PaymentMode, PaymentSource, PaymentStatus, Prisma } from "@prisma/client";
 import { formatMoney } from "../lib/money.js";
-import type { AuthContext } from "../types.js";
 
 export const paymentInclude = {
   proforma: { select: { piNo: true } },
@@ -48,24 +47,5 @@ export function serializePayment(row: PaymentRow): PaymentResponse {
     decidedAt: row.decidedAt ? row.decidedAt.toISOString() : null,
     rejectionReason: row.rejectionReason,
     createdAt: row.createdAt.toISOString(),
-  };
-}
-
-/** Approvers (payments.approve) and users with proformas.view_all see every payment. */
-export function canSeeAllPayments(auth: AuthContext): boolean {
-  return (
-    auth.permissions.includes("payments.approve") ||
-    auth.permissions.includes("proformas.view_all")
-  );
-}
-
-/**
- * List scope for payments: approvers/view-all see all; others see payments they
- * created or that belong to a proforma they created.
- */
-export function paymentScopeWhere(auth: AuthContext): Prisma.PaymentWhereInput {
-  if (canSeeAllPayments(auth)) return {};
-  return {
-    OR: [{ createdBy: auth.user.id }, { proforma: { createdBy: auth.user.id } }],
   };
 }

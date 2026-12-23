@@ -96,6 +96,7 @@ async function createUserDirect(input: {
 
 async function createCustomerDirect(input: {
   createdBy: string;
+  ownerId?: string | null;
   name?: string;
   dispatchRule?: "FULL" | "ADVANCE" | "CREDIT";
   advancePctDefault?: string | null;
@@ -118,6 +119,7 @@ async function createCustomerDirect(input: {
           : input.advancePctDefault === null
             ? null
             : new Prisma.Decimal(input.advancePctDefault),
+      ownerId: input.ownerId === undefined ? input.createdBy : input.ownerId,
       createdBy: input.createdBy,
     },
   });

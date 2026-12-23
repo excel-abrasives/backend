@@ -8,7 +8,12 @@ import { todayIstDateString } from "../lib/dates.js";
 import { param } from "../lib/http.js";
 import { formatMoney, validateDecimalInput, type DecimalInputOptions } from "../lib/money.js";
 import { newId } from "../lib/ulid.js";
-import { authenticate, canViewAllProformas, requirePermission } from "../middleware/auth.js";
+import { authenticate, requirePermission } from "../middleware/auth.js";
+import {
+  canSeeAllPayments,
+  paymentScopeWhere,
+  scopedProformaWhere,
+} from "../lib/scope.js";
 import { withIdempotency } from "../middleware/idempotency.js";
 import { parseEmptyBody, parseOrThrow, validateBody } from "../middleware/validate.js";
 import { audit } from "../services/audit.js";
@@ -21,12 +26,7 @@ import {
   paymentRejectedPayload,
   type NotificationPayload,
 } from "../services/notifications.js";
-import {
-  canSeeAllPayments,
-  paymentInclude,
-  paymentScopeWhere,
-  serializePayment,
-} from "../services/payments.js";
+import { paymentInclude, serializePayment } from "../services/payments.js";
 import { computePaid } from "../services/proformas.js";
 import { pushToUsers } from "../services/push.js";
 
@@ -193,11 +193,8 @@ export function createPaymentsRouter(): Router {
         entityType: "payment",
         statusCode: 201,
         create: async (tx, ctx) => {
-          const where: Prisma.ProformaWhereInput = canViewAllProformas(auth)
-            ? { id: body.proformaId }
-            : { id: body.proformaId, createdBy: auth.user.id };
           const proforma = await tx.proforma.findFirst({
-            where,
+            where: scopedProformaWhere(auth, body.proformaId),
             select: {
               id: true,
               customerId: true,

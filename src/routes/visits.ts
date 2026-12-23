@@ -10,7 +10,13 @@ import { getImageMeta } from "../lib/imageMeta.js";
 import { param } from "../lib/http.js";
 import { validateDecimalInput, type DecimalInputOptions } from "../lib/money.js";
 import { newId } from "../lib/ulid.js";
-import { authenticate, canViewAllVisits } from "../middleware/auth.js";
+import { authenticate } from "../middleware/auth.js";
+import {
+  canViewAllVisits,
+  scopedCustomerWhere,
+  scopedVisitWhere,
+  visitScopeWhere,
+} from "../lib/scope.js";
 import type { AppLimiters } from "../middleware/rateLimit.js";
 import { withIdempotency } from "../middleware/idempotency.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
@@ -213,13 +219,14 @@ export function createVisitsRouter(limiters: AppLimiters | null = null): Router 
       const cursor = query.cursor !== undefined ? decodeVisitCursor(query.cursor) : undefined;
 
       const and: Prisma.VisitWhereInput[] = [];
+      if (!viewAll) {
+        and.push(visitScopeWhere(auth));
+      }
       if (query.execId !== undefined) {
         if (!viewAll && query.execId !== auth.user.id) {
           throw forbidden("You can only view your own visits");
         }
         and.push({ execId: query.execId });
-      } else if (!viewAll) {
-        and.push({ execId: auth.user.id });
       }
       if (query.customerId !== undefined) and.push({ customerId: query.customerId });
       if (query.from !== undefined) {
@@ -278,8 +285,8 @@ export function createVisitsRouter(limiters: AppLimiters | null = null): Router 
         create: async (tx, ctx) => {
           const customerId = body.customerId ?? null;
           if (customerId !== null) {
-            const customer = await tx.customer.findUnique({
-              where: { id: customerId },
+            const customer = await tx.customer.findFirst({
+              where: scopedCustomerWhere(auth, customerId),
               select: { id: true },
             });
             if (!customer) {
@@ -342,13 +349,13 @@ export function createVisitsRouter(limiters: AppLimiters | null = null): Router 
     try {
       const photoId = param(req, "photoId");
       const auth = req.auth!;
-      const photo = await prisma.visitPhoto.findUnique({ where: { id: photoId } });
-      if (
-        !photo ||
-        (photo.execId !== auth.user.id && !canViewAllVisits(auth))
-      ) {
-        throw notFound();
-      }
+      const photo = await prisma.visitPhoto.findFirst({
+        where: {
+          id: photoId,
+          ...(canViewAllVisits(auth) ? {} : { visit: visitScopeWhere(auth) }),
+        },
+      });
+      if (!photo) throw notFound();
       const file = await getFile(photo.storageKey);
       if (!file) throw notFound();
       res.setHeader("Content-Type", "image/jpeg");
@@ -365,11 +372,8 @@ export function createVisitsRouter(limiters: AppLimiters | null = null): Router 
     try {
       const id = param(req, "id");
       const auth = req.auth!;
-      const where: Prisma.VisitWhereInput = canViewAllVisits(auth)
-        ? { id }
-        : { id, execId: auth.user.id };
       const row = await prisma.visit.findFirst({
-        where,
+        where: scopedVisitWhere(auth, id),
         include: visitDetailInclude,
       });
       if (!row) throw notFound();

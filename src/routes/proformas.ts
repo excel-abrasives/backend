@@ -9,7 +9,13 @@ import { businessRule, conflict, forbidden, notFound, validationError } from "..
 import { param } from "../lib/http.js";
 import { formatMoney, validateDecimalInput, type DecimalInputOptions } from "../lib/money.js";
 import { newId } from "../lib/ulid.js";
-import { authenticate, canViewAllProformas, requirePermission } from "../middleware/auth.js";
+import { authenticate, requirePermission } from "../middleware/auth.js";
+import {
+  canViewAllProformas,
+  proformaScopeWhere,
+  scopedCustomerWhere,
+  scopedProformaWhere,
+} from "../lib/scope.js";
 import { withIdempotency } from "../middleware/idempotency.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
 import { audit } from "../services/audit.js";
@@ -179,22 +185,15 @@ function auditBase(req: Request) {
   };
 }
 
-function scopedProformaWhere(req: Request, id: string): Prisma.ProformaWhereInput {
-  const auth = req.auth!;
-  if (canViewAllProformas(auth)) return { id };
-  return { id, createdBy: auth.user.id };
-}
-
 async function findScopedCustomer(
   client: Pick<Prisma.TransactionClient, "customer">,
   req: Request,
   customerId: string,
 ): Promise<Customer> {
   const auth = req.auth!;
-  const where: Prisma.CustomerWhereInput = canViewAllProformas(auth)
-    ? { id: customerId }
-    : { id: customerId, createdBy: auth.user.id };
-  const customer = await client.customer.findFirst({ where });
+  const customer = await client.customer.findFirst({
+    where: scopedCustomerWhere(auth, customerId),
+  });
   if (!customer) {
     throw validationError("Validation failed", { customerId: "Unknown customer" });
   }
@@ -207,7 +206,7 @@ async function loadDetail(
   id: string,
 ): Promise<ProformaDetailRow> {
   const row = await client.proforma.findFirst({
-    where: scopedProformaWhere(req, id),
+    where: scopedProformaWhere(req.auth!, id),
     include: proformaDetailInclude,
   });
   if (!row) throw notFound();
@@ -361,13 +360,14 @@ export function createProformasRouter(): Router {
         query.cursor !== undefined ? decodeProformaCursor(query.cursor) : undefined;
 
       const and: Prisma.ProformaWhereInput[] = [];
+      if (!viewAll) {
+        and.push(proformaScopeWhere(auth));
+      }
       if (query.execId !== undefined) {
         if (!viewAll && query.execId !== auth.user.id) {
           throw forbidden("You can only view your own proformas");
         }
         and.push({ createdBy: query.execId });
-      } else if (!viewAll) {
-        and.push({ createdBy: auth.user.id });
       }
       if (query.status !== undefined) and.push({ status: query.status });
       if (query.customerId !== undefined) and.push({ customerId: query.customerId });
@@ -466,7 +466,7 @@ export function createProformasRouter(): Router {
         },
         replay: async (entityId) => {
           const row = await prisma.proforma.findFirst({
-            where: scopedProformaWhere(req, entityId),
+            where: scopedProformaWhere(req.auth!, entityId),
             include: proformaDetailInclude,
           });
           if (!row) return null;
@@ -485,7 +485,7 @@ export function createProformasRouter(): Router {
     try {
       const id = param(req, "id");
       const proforma = await prisma.proforma.findFirst({
-        where: scopedProformaWhere(req, id),
+        where: scopedProformaWhere(req.auth!, id),
         select: { id: true },
       });
       if (!proforma) throw notFound();
@@ -517,7 +517,7 @@ export function createProformasRouter(): Router {
       const auth = req.auth!;
 
       const target = await prisma.proforma.findFirst({
-        where: scopedProformaWhere(req, id),
+        where: scopedProformaWhere(req.auth!, id),
         include: {
           customer: true,
           payments: { select: { amount: true, status: true } },
@@ -1004,7 +1004,7 @@ export function createProformasRouter(): Router {
       await prisma.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT id FROM proformas WHERE id = ${id} FOR UPDATE`;
         const target = await tx.proforma.findFirst({
-          where: scopedProformaWhere(req, id),
+          where: scopedProformaWhere(req.auth!, id),
         });
         if (!target) throw notFound();
         if (target.status !== "DRAFT") {

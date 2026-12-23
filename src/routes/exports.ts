@@ -4,6 +4,14 @@ import { prisma } from "../db.js";
 import { notFound } from "../lib/errors.js";
 import { formatMoney, formatMoneyNullable } from "../lib/money.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
+import {
+  customerScopeWhere,
+  dispatchScopeWhere,
+  paymentScopeWhere,
+  proformaScopeWhere,
+  visitScopeWhere,
+} from "../lib/scope.js";
+import type { AuthContext } from "../types.js";
 import { parseOrThrow } from "../middleware/validate.js";
 import { audit } from "../services/audit.js";
 import { buildCsv, isExportResource, type ExportResource } from "../services/exports.js";
@@ -129,11 +137,12 @@ function dateRange(from?: string, to?: string): { gte?: Date; lt?: Date } | unde
 async function buildRows(
   resource: ExportResource,
   range: { gte?: Date; lt?: Date } | undefined,
+  auth: AuthContext,
 ): Promise<unknown[][]> {
   switch (resource) {
     case "customers": {
       const rows = await prisma.customer.findMany({
-        where: range ? { createdAt: range } : {},
+        where: { ...(range ? { createdAt: range } : {}), ...customerScopeWhere(auth) },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       });
       return rows.map((r) => [
@@ -155,7 +164,7 @@ async function buildRows(
     }
     case "proformas": {
       const rows = await prisma.proforma.findMany({
-        where: range ? { createdAt: range } : {},
+        where: { ...(range ? { createdAt: range } : {}), ...proformaScopeWhere(auth) },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         include: { customer: { select: { name: true } } },
       });
@@ -179,7 +188,7 @@ async function buildRows(
     }
     case "payments": {
       const rows = await prisma.payment.findMany({
-        where: range ? { createdAt: range } : {},
+        where: { ...(range ? { createdAt: range } : {}), ...paymentScopeWhere(auth) },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         include: {
           proforma: { select: { piNo: true } },
@@ -211,7 +220,7 @@ async function buildRows(
     }
     case "dispatch": {
       const rows = await prisma.dispatchEntry.findMany({
-        where: range ? { createdAt: range } : {},
+        where: { ...(range ? { createdAt: range } : {}), ...dispatchScopeWhere(auth) },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         include: {
           proforma: {
@@ -241,7 +250,7 @@ async function buildRows(
     }
     case "visits": {
       const rows = await prisma.visit.findMany({
-        where: range ? { checkedInAt: range } : {},
+        where: { ...(range ? { checkedInAt: range } : {}), ...visitScopeWhere(auth) },
         orderBy: [{ checkedInAt: "asc" }, { id: "asc" }],
         include: {
           exec: { select: { id: true, name: true } },
@@ -291,7 +300,11 @@ export function createExportsRouter(): Router {
       if (!isExportResource(resource)) throw notFound();
 
       const query = parseOrThrow(querySchema, req.query);
-      const rows = await buildRows(resource, dateRange(query.from, query.to));
+      const rows = await buildRows(
+        resource,
+        dateRange(query.from, query.to),
+        req.auth!,
+      );
       const csv = buildCsv(HEADERS[resource], rows);
 
       await audit({

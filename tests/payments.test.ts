@@ -116,7 +116,11 @@ async function createUserDirect(input: {
   return { id, name: input.name };
 }
 
-async function createCustomerDirect(createdBy: string, name?: string): Promise<string> {
+async function createCustomerDirect(
+  createdBy: string,
+  name?: string,
+  ownerId: string | null = createdBy,
+): Promise<string> {
   const id = newId();
   await prisma.customer.create({
     data: {
@@ -130,6 +134,7 @@ async function createCustomerDirect(createdBy: string, name?: string): Promise<s
       stateCode: "06",
       dispatchRule: "ADVANCE",
       advancePctDefault: new Prisma.Decimal("50"),
+      ownerId,
       createdBy,
     },
   });

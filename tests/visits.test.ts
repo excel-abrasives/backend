@@ -134,7 +134,11 @@ async function createUserDirect(input: {
   return { id, name: input.name };
 }
 
-async function createCustomerDirect(createdBy: string, name?: string): Promise<string> {
+async function createCustomerDirect(
+  createdBy: string,
+  name?: string,
+  ownerId: string | null = createdBy,
+): Promise<string> {
   const id = newId();
   await prisma.customer.create({
     data: {
@@ -148,6 +152,7 @@ async function createCustomerDirect(createdBy: string, name?: string): Promise<s
       stateCode: "06",
       dispatchRule: "ADVANCE",
       advancePctDefault: new Prisma.Decimal("50"),
+      ownerId,
       createdBy,
     },
   });
@@ -246,7 +251,7 @@ beforeAll(async () => {
     email: MANAGER_EMAIL,
     password: MANAGER_PASSWORD,
     role: "MANAGER",
-    permissions: ["visits.view_all"],
+    permissions: ["visits.view_all", "proformas.view_all"],
     name: "Meera Manager",
   });
 
@@ -400,9 +405,16 @@ describe("POST /api/v1/visits (check-in)", () => {
 describe("GET /api/v1/visits (list)", () => {
   it("scopes execs to their own visits and lets visits.view_all see all", async () => {
     const customerId = await createCustomerDirect(exec1Id, "Scope Customer");
+    const otherCustomerId = await createCustomerDirect(exec2Id, "Scope Customer Two");
     const v1 = await createVisit(exec1Cookie, { customerId, placeName: "Exec1 Site" });
-    const v2 = await createVisit(exec2Cookie, { customerId, placeName: "Exec2 Site" });
-    const v3 = await createVisit(managerCookie, { customerId, placeName: "Manager Site" });
+    const v2 = await createVisit(exec2Cookie, {
+      customerId: otherCustomerId,
+      placeName: "Exec2 Site",
+    });
+    const v3 = await createVisit(managerCookie, {
+      customerId: otherCustomerId,
+      placeName: "Manager Site",
+    });
     expect([v1.status, v2.status, v3.status]).toEqual([201, 201, 201]);
 
     const exec1List = await withCookie(
@@ -412,6 +424,13 @@ describe("GET /api/v1/visits (list)", () => {
     expect(exec1List.status).toBe(200);
     expect(exec1List.body.items.map((v: { id: string }) => v.id)).toEqual([v1.body.id]);
     expect(exec1List.body.nextCursor).toBeNull();
+
+    const exec2Foreign = await withCookie(
+      request(app).get(`${API}/visits?customerId=${customerId}`),
+      exec2Cookie,
+    );
+    expect(exec2Foreign.status).toBe(200);
+    expect(exec2Foreign.body.items).toEqual([]);
 
     const allExec1 = await withCookie(request(app).get(`${API}/visits`), exec1Cookie);
     expect(allExec1.status).toBe(200);
@@ -426,8 +445,15 @@ describe("GET /api/v1/visits (list)", () => {
       managerCookie,
     );
     expect(managerList.status).toBe(200);
-    expect(new Set(managerList.body.items.map((v: { id: string }) => v.id))).toEqual(
-      new Set([v1.body.id, v2.body.id, v3.body.id]),
+    expect(managerList.body.items.map((v: { id: string }) => v.id)).toEqual([v1.body.id]);
+
+    const managerOtherCustomer = await withCookie(
+      request(app).get(`${API}/visits?customerId=${otherCustomerId}`),
+      managerCookie,
+    );
+    expect(managerOtherCustomer.status).toBe(200);
+    expect(new Set(managerOtherCustomer.body.items.map((v: { id: string }) => v.id))).toEqual(
+      new Set([v2.body.id, v3.body.id]),
     );
 
     const item = exec1List.body.items[0];
@@ -459,15 +485,83 @@ describe("GET /api/v1/visits (list)", () => {
     expect(ownExecFilter.body.items.map((v: { id: string }) => v.id)).toEqual([v1.body.id]);
 
     const managerExecFilter = await withCookie(
-      request(app).get(`${API}/visits?execId=${exec2Id}&customerId=${customerId}`),
+      request(app).get(`${API}/visits?execId=${exec2Id}&customerId=${otherCustomerId}`),
       managerCookie,
     );
     expect(managerExecFilter.status).toBe(200);
     expect(managerExecFilter.body.items.map((v: { id: string }) => v.id)).toEqual([v2.body.id]);
   });
 
+  it("includes visits on customers I own created by another exec, while checkout/photo stay with the visit exec", async () => {
+    const customerId = await createCustomerDirect(exec1Id, "Owner Visibility Customer");
+    const otherVisitId = newId();
+    await prisma.visit.create({
+      data: {
+        id: otherVisitId,
+        execId: exec2Id,
+        customerId,
+        placeName: "Other Exec On Owned Customer",
+        lat: new Prisma.Decimal("28.4089123"),
+        lng: new Prisma.Decimal("77.3177894"),
+        checkedInAt: new Date("2026-12-01T10:00:00.000Z"),
+        receivedAt: new Date("2026-12-01T10:00:00.000Z"),
+      },
+    });
+    const ownVisit = await createVisit(exec1Cookie, {
+      customerId,
+      placeName: "My Own Visit",
+    });
+    expect(ownVisit.status).toBe(201);
+
+    const list = await withCookie(
+      request(app).get(`${API}/visits?customerId=${customerId}`),
+      exec1Cookie,
+    );
+    expect(list.status).toBe(200);
+    expect(new Set(list.body.items.map((v: { id: string }) => v.id))).toEqual(
+      new Set([otherVisitId, ownVisit.body.id]),
+    );
+
+    const detail = await withCookie(
+      request(app).get(`${API}/visits/${otherVisitId}`),
+      exec1Cookie,
+    );
+    expect(detail.status).toBe(200);
+
+    const patchOther = await withCookie(
+      request(app).patch(`${API}/visits/${otherVisitId}`),
+      exec1Cookie,
+    ).send({ notes: "Not my visit" });
+    expect(patchOther.status).toBe(404);
+    expect(patchOther.body.error.code).toBe("NOT_FOUND");
+
+    const uploadOther = await uploadPhoto(exec1Cookie, otherVisitId);
+    expect(uploadOther.status).toBe(404);
+
+    const otherUpload = await uploadPhoto(exec2Cookie, otherVisitId);
+    expect(otherUpload.status).toBe(201);
+    const ownerCanReadFile = await binaryGet(otherUpload.body.fileUrl as string, exec1Cookie);
+    expect(ownerCanReadFile.status).toBe(200);
+    expect((ownerCanReadFile.body as Buffer).equals(JPEG_BUFFER)).toBe(true);
+
+    const patchOwn = await withCookie(
+      request(app).patch(`${API}/visits/${ownVisit.body.id}`),
+      exec1Cookie,
+    ).send({ notes: "Mine" });
+    expect(patchOwn.status).toBe(200);
+    expect(patchOwn.body.notes).toBe("Mine");
+
+    const foreignCheckIn = await createVisit(exec2Cookie, {
+      customerId,
+      placeName: "Foreign Checkin",
+    });
+    expect(foreignCheckIn.status).toBe(400);
+    expect(foreignCheckIn.body.error.code).toBe("VALIDATION_ERROR");
+    expect(foreignCheckIn.body.error.details.customerId).toBe("Unknown customer");
+  });
+
   it("filters by customerId and UTC from/to dates and validates query params", async () => {
-    const customerId = await createCustomerDirect(exec1Id, "Date Filter Customer");
+    const customerId = await createCustomerDirect(exec1Id, "Date Filter Customer", exec2Id);
     const va = await createVisit(exec2Cookie, {
       customerId,
       placeName: "Before",
@@ -539,7 +633,7 @@ describe("GET /api/v1/visits (list)", () => {
   });
 
   it("paginates newest-first by checkedInAt with an opaque cursor", async () => {
-    const customerId = await createCustomerDirect(exec1Id, "Cursor Customer");
+    const customerId = await createCustomerDirect(exec1Id, "Cursor Customer", exec2Id);
     const v1 = await createVisit(exec2Cookie, {
       customerId,
       checkedInAt: "2024-04-01T10:00:00.000Z",

@@ -273,6 +273,7 @@ beforeAll(async () => {
       stateCode: "06",
       dispatchRule: "ADVANCE",
       advancePctDefault: new Prisma.Decimal("50"),
+      ownerId: exec1Id,
       createdBy: exec1Id,
     },
   });

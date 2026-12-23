@@ -65,9 +65,3 @@ export function requirePermission(permission: Permission) {
     next();
   };
 }
-
-export const canViewAllProformas = (auth: AuthContext): boolean =>
-  auth.permissions.includes("proformas.view_all");
-
-export const canViewAllVisits = (auth: AuthContext): boolean =>
-  auth.permissions.includes("visits.view_all");

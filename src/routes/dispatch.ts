@@ -1,7 +1,8 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
 import { prisma } from "../db.js";
 import { forbidden, unauthenticated } from "../lib/errors.js";
-import { authenticate, canViewAllProformas } from "../middleware/auth.js";
+import { authenticate } from "../middleware/auth.js";
+import { canViewAllProformas } from "../lib/scope.js";
 import {
   computePaid,
   proformaDetailInclude,

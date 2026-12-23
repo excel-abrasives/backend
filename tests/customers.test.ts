@@ -58,6 +58,7 @@ async function createUserDirect(input: {
   password: string;
   role: "ADMIN" | "MANAGER" | "SALES_EXEC";
   permissions?: string[];
+  isActive?: boolean;
 }): Promise<string> {
   const id = newId();
   await prisma.user.create({
@@ -69,7 +70,7 @@ async function createUserDirect(input: {
       passwordHash: await hashPassword(input.password),
       role: input.role,
       permissions: input.permissions ?? [],
-      isActive: true,
+      isActive: input.isActive ?? true,
       mustChangePassword: false,
     },
   });
@@ -124,7 +125,7 @@ beforeAll(async () => {
     email: MANAGER_EMAIL,
     password: MANAGER_PASSWORD,
     role: "MANAGER",
-    permissions: ["proformas.view_all"],
+    permissions: ["proformas.view_all", "customers.assign"],
   });
 
   adminCookie = await login(ADMIN_EMAIL, ADMIN_PASSWORD);
@@ -159,6 +160,7 @@ describe("POST /api/v1/customers", () => {
       notes: "Priority customer",
       isActive: true,
       createdBy: exec1Id,
+      owner: { id: exec1Id, name: "User customers-exec1@test.local" },
       duplicateWarning: false,
       duplicates: [],
     });
@@ -179,6 +181,7 @@ describe("POST /api/v1/customers", () => {
         "notes",
         "isActive",
         "createdBy",
+        "owner",
         "createdAt",
         "updatedAt",
         "duplicateWarning",
@@ -196,6 +199,7 @@ describe("POST /api/v1/customers", () => {
     expect(audits[0]!.entityType).toBe("customer");
     expect(audits[0]!.actorRole).toBe("SALES_EXEC");
     expect(audits[0]!.ip).toBeTruthy();
+    expect((audits[0]!.meta as { ownerId: string }).ownerId).toBe(exec1Id);
   });
 
   it("normalises empty optional strings to null and defaults dispatchRule to ADVANCE", async () => {
@@ -403,10 +407,11 @@ describe("GET /api/v1/customers", () => {
         "advancePctDefault",
         "isActive",
         "createdAt",
+        "owner",
       ].sort(),
     );
     const expectedOwnIds = (
-      await prisma.customer.findMany({ where: { createdBy: exec1Id }, select: { id: true } })
+      await prisma.customer.findMany({ where: { ownerId: exec1Id }, select: { id: true } })
     ).map((c) => c.id);
     expect(exec1List.body.items.map((i: { id: string }) => i.id).sort()).toEqual(
       expectedOwnIds.sort(),
@@ -612,6 +617,7 @@ describe("GET/PATCH /api/v1/customers/:id", () => {
         "notes",
         "isActive",
         "createdBy",
+        "owner",
         "createdAt",
         "updatedAt",
         "ledgerSummary",
@@ -976,6 +982,331 @@ describe("GET /api/v1/customers/:id/ledger", () => {
     expect(ledger.status).toBe(200);
     expect(ledger.body.balance).toBe("100.00");
     expect(ledger.body.entries).toHaveLength(1);
+  });
+});
+
+describe("D-50 customer ownership binding", () => {
+  it("assigns ownerId on create, rejects exec-supplied ownerId and exec PATCH ownerId with 403", async () => {
+    const own = await createCustomerAs(exec1Cookie, {
+      name: "D50 Own Created Co",
+      mobile: "9111100001",
+    });
+    expect(own.status).toBe(201);
+    expect(own.body.owner).toEqual({
+      id: exec1Id,
+      name: "User customers-exec1@test.local",
+    });
+    expect(await prisma.customer.findUniqueOrThrow({ where: { id: own.body.id } }))
+      .toMatchObject({ ownerId: exec1Id, createdBy: exec1Id });
+
+    const createWithOwner = await createCustomerAs(exec1Cookie, {
+      name: "D50 Forbidden Owner Co",
+      mobile: "9111100002",
+      ownerId: exec2Id,
+    });
+    expect(createWithOwner.status).toBe(403);
+    expect(createWithOwner.body.error).toEqual({
+      code: "FORBIDDEN",
+      message: "Missing permission: customers.assign",
+    });
+
+    const createWithNullOwner = await createCustomerAs(exec1Cookie, {
+      name: "D50 Forbidden Null Owner Co",
+      mobile: "9111100003",
+      ownerId: null,
+    });
+    expect(createWithNullOwner.status).toBe(403);
+
+    const patchOwner = await withCookie(
+      request(app).patch(`/api/v1/customers/${own.body.id}`),
+      exec1Cookie,
+    ).send({ ownerId: exec2Id });
+    expect(patchOwner.status).toBe(403);
+    expect(patchOwner.body.error.message).toBe("Missing permission: customers.assign");
+
+    const clearOwner = await withCookie(
+      request(app).patch(`/api/v1/customers/${own.body.id}`),
+      exec1Cookie,
+    ).send({ ownerId: null });
+    expect(clearOwner.status).toBe(403);
+    expect(
+      (await prisma.customer.findUniqueOrThrow({ where: { id: own.body.id } })).ownerId,
+    ).toBe(exec1Id);
+  });
+
+  it("lets admin reassign owner, audits before/after, and moves customer/PI/payment/visit visibility", async () => {
+    const created = await createCustomerAs(exec1Cookie, {
+      name: "D50 Reassign Customer",
+      mobile: "9111100010",
+    });
+    expect(created.status).toBe(201);
+    const customerId = created.body.id as string;
+
+    const proformaId = newId();
+    await prisma.proforma.create({
+      data: {
+        id: proformaId,
+        piNo: "EA/PI/2026-27/D50001",
+        fiscalYear: "2026-27",
+        customerId,
+        status: "ISSUED",
+        revisionNo: 0,
+        dispatchRule: "CREDIT",
+        subtotal: new Prisma.Decimal("1000.00"),
+        discountTotal: new Prisma.Decimal("0.00"),
+        taxTotal: new Prisma.Decimal("0.00"),
+        total: new Prisma.Decimal("1000.00"),
+        createdBy: exec1Id,
+        issuedAt: new Date(),
+      },
+    });
+    const paymentId = newId();
+    await prisma.payment.create({
+      data: {
+        id: paymentId,
+        proformaId,
+        customerId,
+        amount: new Prisma.Decimal("500.00"),
+        mode: "UPI",
+        reference: "D50-UTR",
+        paidOn: new Date("2026-12-01T00:00:00.000Z"),
+        source: "EXEC",
+        status: "CLAIMED",
+        createdBy: exec1Id,
+      },
+    });
+    const visitId = newId();
+    await prisma.visit.create({
+      data: {
+        id: visitId,
+        execId: adminId,
+        customerId,
+        placeName: "D50 Owned Site",
+        lat: new Prisma.Decimal("28.4089123"),
+        lng: new Prisma.Decimal("77.3177894"),
+        checkedInAt: new Date("2026-12-01T10:00:00.000Z"),
+        receivedAt: new Date("2026-12-01T10:00:00.000Z"),
+      },
+    });
+
+    const beforeExec1 = await withCookie(
+      request(app).get(`/api/v1/customers/${customerId}`),
+      exec1Cookie,
+    );
+    expect(beforeExec1.status).toBe(200);
+    expect((await withCookie(request(app).get(`/api/v1/proformas/${proformaId}`), exec1Cookie)).status).toBe(200);
+    const listBefore1 = await withCookie(
+      request(app).get("/api/v1/proformas?execId=" + exec1Id + "&limit=100"),
+      exec1Cookie,
+    );
+    expect(listBefore1.body.items.map((i: { id: string }) => i.id)).toContain(proformaId);
+    expect((await withCookie(request(app).get(`/api/v1/visits/${visitId}`), exec1Cookie)).status).toBe(200);
+    const paymentsBefore1 = await withCookie(
+      request(app).get("/api/v1/payments?limit=100"),
+      exec1Cookie,
+    );
+    expect(paymentsBefore1.body.items.map((p: { id: string }) => p.id)).toContain(paymentId);
+    const paymentsBefore2 = await withCookie(
+      request(app).get("/api/v1/payments?limit=100"),
+      exec2Cookie,
+    );
+    expect(paymentsBefore2.body.items.map((p: { id: string }) => p.id)).not.toContain(paymentId);
+    const foreignClaim = await withCookie(request(app).post("/api/v1/payments"), exec2Cookie).send({
+      proformaId,
+      amount: "100.00",
+      mode: "UPI",
+      paidOn: "2026-12-01",
+    });
+    expect(foreignClaim.status).toBe(404);
+    expect(foreignClaim.body.error.code).toBe("NOT_FOUND");
+
+    const reassigned = await withCookie(
+      request(app).patch(`/api/v1/customers/${customerId}`),
+      adminCookie,
+    ).send({ ownerId: exec2Id });
+    expect(reassigned.status).toBe(200);
+    expect(reassigned.body.owner).toEqual({
+      id: exec2Id,
+      name: "User customers-exec2@test.local",
+    });
+
+    const auditRows = await prisma.auditLog.findMany({
+      where: { action: "customer.owner_changed", entityId: customerId },
+    });
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]).toMatchObject({
+      actorId: adminId,
+      entityType: "customer",
+      entityId: customerId,
+      meta: { before: exec1Id, after: exec2Id },
+    });
+
+    // OwnerId query filter combines with scope.
+    const filtered = await withCookie(
+      request(app).get("/api/v1/customers").query({ ownerId: exec2Id, limit: "100" }),
+      adminCookie,
+    );
+    expect(filtered.status).toBe(200);
+    expect(filtered.body.items.map((i: { id: string }) => i.id)).toContain(customerId);
+    for (const item of filtered.body.items) {
+      expect(item.owner.id).toBe(exec2Id);
+    }
+    const filteredExec1 = await withCookie(
+      request(app).get("/api/v1/customers").query({ ownerId: exec2Id, limit: "100" }),
+      exec1Cookie,
+    );
+    expect(filteredExec1.body.items).toEqual([]);
+
+    // First exec loses all visibility; second exec gains it.
+    expect((await withCookie(request(app).get(`/api/v1/customers/${customerId}`), exec1Cookie)).status).toBe(404);
+    expect((await withCookie(request(app).get(`/api/v1/customers/${customerId}/ledger`), exec1Cookie)).status).toBe(404);
+    expect((await withCookie(request(app).patch(`/api/v1/customers/${customerId}`), exec1Cookie).send({ notes: "x" })).status).toBe(404);
+    expect((await withCookie(request(app).get(`/api/v1/proformas/${proformaId}`), exec1Cookie)).status).toBe(404);
+    const listAfter1 = await withCookie(
+      request(app).get("/api/v1/proformas?execId=" + exec1Id + "&limit=100"),
+      exec1Cookie,
+    );
+    expect(listAfter1.body.items.map((i: { id: string }) => i.id)).not.toContain(proformaId);
+    expect((await withCookie(request(app).get(`/api/v1/visits/${visitId}`), exec1Cookie)).status).toBe(404);
+    const paymentsAfter1 = await withCookie(request(app).get("/api/v1/payments?limit=100"), exec1Cookie);
+    expect(paymentsAfter1.body.items.map((p: { id: string }) => p.id)).not.toContain(paymentId);
+
+    const afterExec2 = await withCookie(request(app).get(`/api/v1/customers/${customerId}`), exec2Cookie);
+    expect(afterExec2.status).toBe(200);
+    expect(afterExec2.body.owner.id).toBe(exec2Id);
+    expect((await withCookie(request(app).get(`/api/v1/customers/${customerId}/ledger`), exec2Cookie)).status).toBe(200);
+    expect((await withCookie(request(app).get(`/api/v1/proformas/${proformaId}`), exec2Cookie)).status).toBe(200);
+    const listAfter2 = await withCookie(
+      request(app).get("/api/v1/proformas?limit=100"),
+      exec2Cookie,
+    );
+    expect(listAfter2.body.items.map((i: { id: string }) => i.id)).toContain(proformaId);
+    expect((await withCookie(request(app).get(`/api/v1/visits/${visitId}`), exec2Cookie)).status).toBe(200);
+    const paymentsAfter2 = await withCookie(request(app).get("/api/v1/payments?limit=100"), exec2Cookie);
+    expect(paymentsAfter2.body.items.map((p: { id: string }) => p.id)).toContain(paymentId);
+
+    const notesUpdate = await withCookie(
+      request(app).patch(`/api/v1/customers/${customerId}`),
+      exec2Cookie,
+    ).send({ notes: "Updated by new owner" });
+    expect(notesUpdate.status).toBe(200);
+    expect(notesUpdate.body.owner.id).toBe(exec2Id);
+
+    // Unassign clears ownership: invisible to both execs, visible to view_all with owner null.
+    const unassigned = await withCookie(
+      request(app).patch(`/api/v1/customers/${customerId}`),
+      adminCookie,
+    ).send({ ownerId: null });
+    expect(unassigned.status).toBe(200);
+    expect(unassigned.body.owner).toBeNull();
+    const unassignAudits = await prisma.auditLog.findMany({
+      where: { action: "customer.owner_changed", entityId: customerId },
+      orderBy: { createdAt: "asc" },
+    });
+    expect(unassignAudits).toHaveLength(2);
+    expect(unassignAudits[1]!.meta).toEqual({ before: exec2Id, after: null });
+    expect((await withCookie(request(app).get(`/api/v1/customers/${customerId}`), exec2Cookie)).status).toBe(404);
+    expect((await withCookie(request(app).get(`/api/v1/customers/${customerId}`), exec1Cookie)).status).toBe(404);
+    const managerView = await withCookie(
+      request(app).get(`/api/v1/customers/${customerId}`),
+      managerCookie,
+    );
+    expect(managerView.status).toBe(200);
+    expect(managerView.body.owner).toBeNull();
+  });
+
+  it("validates ownerId as an active SALES_EXEC on create and patch", async () => {
+    const inactiveExecId = await createUserDirect({
+      email: "customers-inactive-exec@test.local",
+      password: "CustomersInactivePass123!",
+      role: "SALES_EXEC",
+      isActive: false,
+    });
+
+    for (const ownerId of [adminId, inactiveExecId, "01JUNKNOWNEXEC000000000000"]) {
+      const created = await createCustomerAs(adminCookie, {
+        name: `D50 Bad Owner Co ${ownerId.slice(-4)}`,
+        mobile: "9111100020",
+        ownerId,
+      });
+      expect(created.status).toBe(400);
+      expect(created.body.error.code).toBe("VALIDATION_ERROR");
+      expect(created.body.error.details.ownerId).toBe("Unknown or inactive sales executive");
+    }
+
+    const good = await createCustomerAs(exec1Cookie, {
+      name: "D50 Patch Owner Validate Co",
+      mobile: "9111100021",
+    });
+    expect(good.status).toBe(201);
+    for (const ownerId of [adminId, inactiveExecId, "01JUNKNOWNEXEC000000000000"]) {
+      const patched = await withCookie(
+        request(app).patch(`/api/v1/customers/${good.body.id}`),
+        adminCookie,
+      ).send({ ownerId });
+      expect(patched.status).toBe(400);
+      expect(patched.body.error.code).toBe("VALIDATION_ERROR");
+      expect(patched.body.error.details.ownerId).toBe("Unknown or inactive sales executive");
+    }
+  });
+
+  it("lists assignable active sales executives for customers.assign holders only", async () => {
+    const inactiveExecId = await createUserDirect({
+      email: "customers-assign-inactive@test.local",
+      password: "CustomersAssignInactive123!",
+      role: "SALES_EXEC",
+      isActive: false,
+    });
+
+    const forbidden = await withCookie(
+      request(app).get("/api/v1/customers/assignable-executives"),
+      exec1Cookie,
+    );
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.body.error.message).toBe("Missing permission: customers.assign");
+
+    for (const cookie of [managerCookie, adminCookie]) {
+      const res = await withCookie(
+        request(app).get("/api/v1/customers/assignable-executives"),
+        cookie,
+      );
+      expect(res.status).toBe(200);
+      const ids = res.body.items.map((item: { id: string }) => item.id);
+      expect(ids).toEqual(expect.arrayContaining([exec1Id, exec2Id]));
+      expect(ids).not.toContain(inactiveExecId);
+      expect(ids).not.toContain(adminId);
+      for (const item of res.body.items) {
+        expect(Object.keys(item).sort()).toEqual(["id", "name"]);
+      }
+      const names = res.body.items.map((item: { name: string }) => item.name);
+      expect(names).toEqual([...names].sort());
+    }
+  });
+
+  it("rejects PI creation for a customer outside the caller's scope", async () => {
+    const ownedByExec1 = await createCustomerAs(exec1Cookie, {
+      name: "D50 Foreign PI Customer",
+      mobile: "9111100030",
+    });
+    expect(ownedByExec1.status).toBe(201);
+    const res = await withCookie(request(app).post("/api/v1/proformas"), exec2Cookie).send({
+      customerId: ownedByExec1.body.id,
+      dispatchRule: "CREDIT",
+      items: [
+        {
+          productId: "01JUNKNOWNPRODUCT000000000",
+          itemName: "Thing",
+          spec: {},
+          qty: "1.000",
+          unit: "PCS",
+          rate: "100.00",
+          taxPct: "18.00",
+        },
+      ],
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe("VALIDATION_ERROR");
+    expect(res.body.error.details.customerId).toBe("Unknown customer");
   });
 });
 

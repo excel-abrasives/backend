@@ -320,7 +320,7 @@ export function createUsersRouter(): Router {
           visits,
           visitPhotos,
         ] = await Promise.all([
-          tx.customer.count({ where: { createdBy: id } }),
+          tx.customer.count({ where: { OR: [{ createdBy: id }, { ownerId: id }] } }),
           tx.proforma.count({ where: { createdBy: id } }),
           tx.proformaRevision.count({ where: { createdBy: id } }),
           tx.payment.count({ where: { OR: [{ createdBy: id }, { approvedBy: id }] } }),

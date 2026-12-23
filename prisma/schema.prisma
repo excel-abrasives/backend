@@ -88,6 +88,7 @@ model User {
   devices          Device[]
   idempotencyKeys  IdempotencyKey[]
   customers        Customer[]
+  customersOwned   Customer[]         @relation("CustomerOwner")
   proformas        Proforma[]
   proformaRevisions ProformaRevision[]
   paymentsCreated  Payment[]          @relation("PaymentCreatedBy")
@@ -388,11 +389,13 @@ model Customer {
   creditDays          Int?         @map("credit_days")
   notes               String?      @db.Text
   isActive            Boolean      @default(true) @map("is_active")
+  ownerId             String?      @map("owner_id") @db.Char(26)
   createdBy           String       @map("created_by") @db.Char(26)
   idempotencyKey      String?      @unique @map("idempotency_key") @db.VarChar(80)
   createdAt           DateTime     @default(now()) @map("created_at") @db.DateTime(3)
   updatedAt           DateTime     @updatedAt @map("updated_at") @db.DateTime(3)
 
+  owner              User?              @relation("CustomerOwner", fields: [ownerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   creator            User               @relation(fields: [createdBy], references: [id])
   proformas          Proforma[]
   payments           Payment[]
@@ -401,6 +404,7 @@ model Customer {
 
   @@index([name])
   @@index([mobile])
+  @@index([ownerId])
   @@map("customers")
 }
 

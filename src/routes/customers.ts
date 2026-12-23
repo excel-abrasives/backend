@@ -2,16 +2,23 @@ import { Router, type Request } from "express";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
-import { notFound } from "../lib/errors.js";
+import { forbidden, notFound, validationError } from "../lib/errors.js";
 import { param } from "../lib/http.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
 import { validateDecimalInput, type DecimalInputOptions } from "../lib/money.js";
 import { newId } from "../lib/ulid.js";
-import { authenticate, canViewAllProformas } from "../middleware/auth.js";
+import { authenticate, requirePermission } from "../middleware/auth.js";
+import {
+  canAssignCustomers,
+  canViewAllProformas,
+  customerScopeWhere,
+  scopedCustomerWhere,
+} from "../lib/scope.js";
 import { withIdempotency } from "../middleware/idempotency.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
 import { audit } from "../services/audit.js";
 import {
+  customerInclude,
   findDuplicateCustomers,
   serializeCustomer,
   serializeCustomerListItem,
@@ -57,6 +64,11 @@ const optionalNullableCreditDays = z.preprocess(
   z.number().int().min(0).nullable().optional(),
 );
 
+const ownerIdSchema = z.preprocess(
+  emptyToNull,
+  z.string().trim().min(1).nullable().optional(),
+);
+
 const advancePctSchema = optionalNullableDecimal({ min: "0.01", max: "100", scale: 2 });
 const creditLimitSchema = optionalNullableDecimal({
   min: "0",
@@ -78,6 +90,7 @@ const createSchema = z
     creditLimit: creditLimitSchema,
     creditDays: optionalNullableCreditDays,
     notes: optionalNullableText(4000),
+    ownerId: ownerIdSchema,
   })
   .strict();
 
@@ -96,6 +109,7 @@ const patchSchema = z
     creditDays: optionalNullableCreditDays,
     notes: optionalNullableText(4000),
     isActive: z.boolean().optional(),
+    ownerId: ownerIdSchema,
   })
   .strict();
 
@@ -103,6 +117,7 @@ const listQuerySchema = z
   .object({
     q: z.string().max(100).optional(),
     active: z.enum(["true", "false"]).optional(),
+    ownerId: z.string().trim().min(1).optional(),
     cursor: z.string().optional(),
     limit: z.string().optional(),
   })
@@ -149,10 +164,24 @@ function auditBase(req: Request) {
   };
 }
 
-function scopedCustomerWhere(req: Request, id: string): Prisma.CustomerWhereInput {
-  const auth = req.auth!;
-  if (canViewAllProformas(auth)) return { id };
-  return { id, createdBy: auth.user.id };
+async function assertAssignableExec(
+  client: Pick<Prisma.TransactionClient, "user">,
+  ownerId: string | null,
+): Promise<void> {
+  if (ownerId === null) return;
+  const exec = await client.user.findFirst({
+    where: { id: ownerId, role: "SALES_EXEC", isActive: true },
+    select: { id: true },
+  });
+  if (!exec) {
+    throw validationError("Validation failed", {
+      ownerId: "Unknown or inactive sales executive",
+    });
+  }
+}
+
+function scopedCustomerWhereReq(req: Request, id: string): Prisma.CustomerWhereInput {
+  return scopedCustomerWhere(req.auth!, id);
 }
 
 export function createCustomersRouter(): Router {
@@ -169,14 +198,18 @@ export function createCustomersRouter(): Router {
       const cursor = query.cursor !== undefined ? decodeCustomerCursor(query.cursor) : undefined;
 
       const and: Prisma.CustomerWhereInput[] = [];
+      const scopeWhere = customerScopeWhere(auth);
       if (!canViewAllProformas(auth)) {
-        and.push({ createdBy: auth.user.id });
+        and.push(scopeWhere);
       }
       if (q !== undefined) {
         and.push({ OR: [{ name: { contains: q } }, { mobile: { contains: q } }] });
       }
       if (active !== undefined) {
         and.push({ isActive: active });
+      }
+      if (query.ownerId !== undefined) {
+        and.push({ ownerId: query.ownerId });
       }
       if (cursor !== undefined) {
         and.push({
@@ -190,6 +223,7 @@ export function createCustomersRouter(): Router {
       const rows = await prisma.customer.findMany({
         where: and.length > 0 ? { AND: and } : {},
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        include: customerInclude,
         take: limit + 1,
       });
 
@@ -214,6 +248,11 @@ export function createCustomersRouter(): Router {
     try {
       const body = req.body as z.infer<typeof createSchema>;
       const auth = req.auth!;
+      const canAssign = canAssignCustomers(auth);
+      if (body.ownerId !== undefined && !canAssign) {
+        throw forbidden("Missing permission: customers.assign");
+      }
+      const ownerId = canAssign ? (body.ownerId ?? null) : auth.user.id;
 
       const result = await withIdempotency({
         req,
@@ -221,6 +260,7 @@ export function createCustomersRouter(): Router {
         entityType: "customer",
         statusCode: 201,
         create: async (tx, ctx) => {
+          await assertAssignableExec(tx, ownerId);
           const id = newId();
           const created = await tx.customer.create({
             data: {
@@ -237,9 +277,11 @@ export function createCustomersRouter(): Router {
               creditLimit: body.creditLimit ?? null,
               creditDays: body.creditDays ?? null,
               notes: body.notes ?? null,
+              ownerId,
               createdBy: auth.user.id,
               idempotencyKey: ctx.entityIdempotencyKey,
             },
+            include: customerInclude,
           });
 
           const duplicates = await findDuplicateCustomers(
@@ -258,6 +300,7 @@ export function createCustomersRouter(): Router {
                 name: created.name,
                 mobile: created.mobile,
                 dispatchRule: created.dispatchRule,
+                ownerId: created.ownerId,
               },
             },
             tx,
@@ -273,7 +316,10 @@ export function createCustomersRouter(): Router {
           };
         },
         replay: async (entityId) => {
-          const existing = await prisma.customer.findUnique({ where: { id: entityId } });
+          const existing = await prisma.customer.findUnique({
+            where: { id: entityId },
+            include: customerInclude,
+          });
           if (!existing) return null;
           const duplicates = await findDuplicateCustomers(
             existing.name,
@@ -294,11 +340,28 @@ export function createCustomersRouter(): Router {
     }
   });
 
+  router.get(
+    "/assignable-executives",
+    requirePermission("customers.assign"),
+    async (_req, res, next) => {
+      try {
+        const users = await prisma.user.findMany({
+          where: { role: "SALES_EXEC", isActive: true },
+          orderBy: [{ name: "asc" }, { id: "asc" }],
+          select: { id: true, name: true },
+        });
+        res.status(200).json({ items: users });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
   router.get("/:id/ledger", async (req, res, next) => {
     try {
       const id = param(req, "id");
       const customer = await prisma.customer.findFirst({
-        where: scopedCustomerWhere(req, id),
+        where: scopedCustomerWhereReq(req, id),
         select: { id: true },
       });
       if (!customer) throw notFound();
@@ -315,7 +378,8 @@ export function createCustomersRouter(): Router {
     try {
       const id = param(req, "id");
       const customer = await prisma.customer.findFirst({
-        where: scopedCustomerWhere(req, id),
+        where: scopedCustomerWhereReq(req, id),
+        include: customerInclude,
       });
       if (!customer) throw notFound();
 
@@ -330,12 +394,20 @@ export function createCustomersRouter(): Router {
     try {
       const id = param(req, "id");
       const body = req.body as z.infer<typeof patchSchema>;
+      const auth = req.auth!;
+      if (body.ownerId !== undefined && !canAssignCustomers(auth)) {
+        throw forbidden("Missing permission: customers.assign");
+      }
 
       const updated = await prisma.$transaction(async (tx) => {
         const target = await tx.customer.findFirst({
-          where: scopedCustomerWhere(req, id),
+          where: scopedCustomerWhereReq(req, id),
+          include: customerInclude,
         });
         if (!target) throw notFound();
+        if (body.ownerId !== undefined) {
+          await assertAssignableExec(tx, body.ownerId);
+        }
 
         const data: Prisma.CustomerUncheckedUpdateInput = {};
         if (body.name !== undefined) data.name = body.name;
@@ -353,8 +425,28 @@ export function createCustomersRouter(): Router {
         if (body.creditDays !== undefined) data.creditDays = body.creditDays;
         if (body.notes !== undefined) data.notes = body.notes;
         if (body.isActive !== undefined) data.isActive = body.isActive;
+        const ownerChanged =
+          body.ownerId !== undefined && body.ownerId !== target.ownerId;
+        if (ownerChanged) data.ownerId = body.ownerId;
 
-        const next = await tx.customer.update({ where: { id: target.id }, data });
+        const next = await tx.customer.update({
+          where: { id: target.id },
+          data,
+          include: customerInclude,
+        });
+
+        if (ownerChanged) {
+          await audit(
+            {
+              ...auditBase(req),
+              action: "customer.owner_changed",
+              entityType: "customer",
+              entityId: target.id,
+              meta: { before: target.ownerId, after: body.ownerId ?? null },
+            },
+            tx,
+          );
+        }
 
         const beforeValues = serializeCustomer(target);
         const afterValues = serializeCustomer(next);
