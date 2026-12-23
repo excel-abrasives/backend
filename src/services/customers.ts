@@ -1,6 +1,7 @@
 import type { Customer, Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 import { formatMoneyNullable } from "../lib/money.js";
+import { validationError } from "../lib/errors.js";
 
 export interface CustomerOwner {
   id: string;
@@ -21,6 +22,7 @@ export interface CustomerResponse {
   email: string | null;
   billingAddress: string;
   gstin: string | null;
+  pan: string | null;
   stateCode: string | null;
   dispatchRule: Customer["dispatchRule"];
   advancePctDefault: string | null;
@@ -62,6 +64,7 @@ export function serializeCustomer(customer: CustomerRow): CustomerResponse {
     email: customer.email,
     billingAddress: customer.billingAddress,
     gstin: customer.gstin,
+    pan: customer.pan,
     stateCode: customer.stateCode,
     dispatchRule: customer.dispatchRule,
     advancePctDefault: formatMoneyNullable(customer.advancePctDefault),
@@ -89,6 +92,22 @@ export function serializeCustomerListItem(customer: CustomerRow): CustomerListIt
     createdAt: customer.createdAt.toISOString(),
     owner: customer.owner ? { id: customer.owner.id, name: customer.owner.name } : null,
   };
+}
+
+export async function assertAssignableExec(
+  client: Pick<Prisma.TransactionClient, "user">,
+  ownerId: string | null,
+): Promise<void> {
+  if (ownerId === null) return;
+  const exec = await client.user.findFirst({
+    where: { id: ownerId, role: "SALES_EXEC", isActive: true },
+    select: { id: true },
+  });
+  if (!exec) {
+    throw validationError("Validation failed", {
+      ownerId: "Unknown or inactive sales executive",
+    });
+  }
 }
 
 /**

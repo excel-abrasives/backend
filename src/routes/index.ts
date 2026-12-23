@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { healthRouter } from "./health.js";
 import { createAdminRouter } from "./admin.js";
+import { createAdminImportRouter } from "./adminImport.js";
 import { createAuditLogRouter } from "./audit.js";
 import { createAuthRouter } from "./auth.js";
 import { createCatalogueRouter } from "./catalogue.js";
@@ -27,6 +28,7 @@ export function createApiRouter(
   router.use("/health", healthRouter);
   router.use("/auth", createAuthRouter(limiters));
   router.use("/public", createPublicRouter(limiters, options));
+  router.use("/admin/import", createAdminImportRouter(limiters));
   router.use("/admin", createAdminRouter(limiters, options));
   router.use("/products", createCatalogueRouter());
   router.use("/customers", createCustomersRouter());

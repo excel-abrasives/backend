@@ -2,7 +2,7 @@ import { Router, type Request } from "express";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
-import { forbidden, notFound, validationError } from "../lib/errors.js";
+import { forbidden, notFound } from "../lib/errors.js";
 import { param } from "../lib/http.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
 import { validateDecimalInput, type DecimalInputOptions } from "../lib/money.js";
@@ -18,6 +18,7 @@ import { withIdempotency } from "../middleware/idempotency.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
 import { audit } from "../services/audit.js";
 import {
+  assertAssignableExec,
   customerInclude,
   findDuplicateCustomers,
   serializeCustomer,
@@ -84,6 +85,7 @@ const createSchema = z
     email: optionalNullableEmail(),
     billingAddress: z.string().trim().min(1).max(4000),
     gstin: optionalNullableText(20),
+    pan: optionalNullableText(20),
     stateCode: optionalNullableText(4),
     dispatchRule: z.enum(DISPATCH_RULES).default("ADVANCE"),
     advancePctDefault: advancePctSchema,
@@ -102,6 +104,7 @@ const patchSchema = z
     email: optionalNullableEmail(),
     billingAddress: z.string().trim().min(1).max(4000).optional(),
     gstin: optionalNullableText(20),
+    pan: optionalNullableText(20),
     stateCode: optionalNullableText(4),
     dispatchRule: z.enum(DISPATCH_RULES).optional(),
     advancePctDefault: advancePctSchema,
@@ -145,6 +148,7 @@ const MUTABLE_FIELDS = [
   "email",
   "billingAddress",
   "gstin",
+  "pan",
   "stateCode",
   "dispatchRule",
   "advancePctDefault",
@@ -162,22 +166,6 @@ function auditBase(req: Request) {
     actorRole: auth.user.role,
     ip: req.ip ?? null,
   };
-}
-
-async function assertAssignableExec(
-  client: Pick<Prisma.TransactionClient, "user">,
-  ownerId: string | null,
-): Promise<void> {
-  if (ownerId === null) return;
-  const exec = await client.user.findFirst({
-    where: { id: ownerId, role: "SALES_EXEC", isActive: true },
-    select: { id: true },
-  });
-  if (!exec) {
-    throw validationError("Validation failed", {
-      ownerId: "Unknown or inactive sales executive",
-    });
-  }
 }
 
 function scopedCustomerWhereReq(req: Request, id: string): Prisma.CustomerWhereInput {
@@ -271,6 +259,7 @@ export function createCustomersRouter(): Router {
               email: body.email ?? null,
               billingAddress: body.billingAddress,
               gstin: body.gstin ?? null,
+              pan: body.pan ?? null,
               stateCode: body.stateCode ?? null,
               dispatchRule: body.dispatchRule,
               advancePctDefault: body.advancePctDefault ?? null,
@@ -416,6 +405,7 @@ export function createCustomersRouter(): Router {
         if (body.email !== undefined) data.email = body.email;
         if (body.billingAddress !== undefined) data.billingAddress = body.billingAddress;
         if (body.gstin !== undefined) data.gstin = body.gstin;
+        if (body.pan !== undefined) data.pan = body.pan;
         if (body.stateCode !== undefined) data.stateCode = body.stateCode;
         if (body.dispatchRule !== undefined) data.dispatchRule = body.dispatchRule;
         if (body.advancePctDefault !== undefined) {

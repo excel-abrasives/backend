@@ -382,6 +382,7 @@ model Customer {
   email               String?      @db.VarChar(190)
   billingAddress      String       @map("billing_address") @db.Text
   gstin               String?      @db.VarChar(20)
+  pan                 String?      @db.VarChar(20)
   stateCode           String?      @map("state_code") @db.VarChar(4)
   dispatchRule        DispatchRule @default(ADVANCE) @map("dispatch_rule")
   advancePctDefault   Decimal?     @map("advance_pct_default") @db.Decimal(5, 2)

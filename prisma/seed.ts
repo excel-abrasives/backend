@@ -34,6 +34,7 @@ const ALL_PERMISSIONS = [
   "proformas.view_all",
   "visits.view_all",
   "customers.assign",
+  "data.import",
 ] as const;
 
 const FORCE = process.argv.includes("--force");

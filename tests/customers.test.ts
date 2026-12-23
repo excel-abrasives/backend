@@ -85,6 +85,7 @@ function customerBody(overrides: Record<string, unknown> = {}): Record<string, u
     email: "sales@acme.test",
     billingAddress: "12 Industrial Area, Faridabad",
     gstin: "06ABCDE1234F1Z5",
+    pan: "ABCDE1234F",
     stateCode: "06",
     dispatchRule: "ADVANCE",
     advancePctDefault: "50",
@@ -152,6 +153,7 @@ describe("POST /api/v1/customers", () => {
       email: "sales@acme.test",
       billingAddress: "12 Industrial Area, Faridabad",
       gstin: "06ABCDE1234F1Z5",
+      pan: "ABCDE1234F",
       stateCode: "06",
       dispatchRule: "ADVANCE",
       advancePctDefault: "50.00",
@@ -173,6 +175,7 @@ describe("POST /api/v1/customers", () => {
         "email",
         "billingAddress",
         "gstin",
+        "pan",
         "stateCode",
         "dispatchRule",
         "advancePctDefault",
@@ -209,6 +212,7 @@ describe("POST /api/v1/customers", () => {
       contactPerson: "",
       email: "",
       gstin: "",
+      pan: "",
       stateCode: "",
       advancePctDefault: "",
       creditLimit: "",
@@ -220,6 +224,7 @@ describe("POST /api/v1/customers", () => {
     expect(res.body.contactPerson).toBeNull();
     expect(res.body.email).toBeNull();
     expect(res.body.gstin).toBeNull();
+    expect(res.body.pan).toBeNull();
     expect(res.body.stateCode).toBeNull();
     expect(res.body.advancePctDefault).toBeNull();
     expect(res.body.creditLimit).toBeNull();
@@ -609,6 +614,7 @@ describe("GET/PATCH /api/v1/customers/:id", () => {
         "email",
         "billingAddress",
         "gstin",
+        "pan",
         "stateCode",
         "dispatchRule",
         "advancePctDefault",
@@ -1307,6 +1313,65 @@ describe("D-50 customer ownership binding", () => {
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe("VALIDATION_ERROR");
     expect(res.body.error.details.customerId).toBe("Unknown customer");
+  });
+});
+
+describe("D-52 customer PAN", () => {
+  it("persists PAN on create and patch, audits the change, and rejects over-length values", async () => {
+    const created = await createCustomerAs(exec1Cookie, {
+      name: "Pan Customer",
+      mobile: "9876512341",
+      pan: "AAAAA1111A",
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.pan).toBe("AAAAA1111A");
+    const id = created.body.id as string;
+
+    const omitted = await createCustomerAs(exec1Cookie, {
+      name: "No Pan Customer",
+      mobile: "9876512342",
+      pan: undefined,
+    });
+    expect(omitted.status).toBe(201);
+    expect(omitted.body.pan).toBeNull();
+
+    const patched = await withCookie(
+      request(app).patch(`/api/v1/customers/${id}`),
+      exec1Cookie,
+    ).send({ pan: "BBBBB2222B" });
+    expect(patched.status).toBe(200);
+    expect(patched.body.pan).toBe("BBBBB2222B");
+    const auditRow = await prisma.auditLog.findFirst({
+      where: { action: "customer.updated", entityId: id },
+      orderBy: { createdAt: "desc" },
+    });
+    expect(auditRow!.meta).toEqual({
+      before: { pan: "AAAAA1111A" },
+      after: { pan: "BBBBB2222B" },
+    });
+
+    const cleared = await withCookie(
+      request(app).patch(`/api/v1/customers/${id}`),
+      exec1Cookie,
+    ).send({ pan: "" });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.pan).toBeNull();
+
+    const tooLong = await createCustomerAs(exec1Cookie, {
+      name: "Long Pan Customer",
+      mobile: "9876512343",
+      pan: "x".repeat(21),
+    });
+    expect(tooLong.status).toBe(400);
+    expect(tooLong.body.error.code).toBe("VALIDATION_ERROR");
+    expect(tooLong.body.error.details.pan).toBeTruthy();
+
+    const patchTooLong = await withCookie(
+      request(app).patch(`/api/v1/customers/${id}`),
+      exec1Cookie,
+    ).send({ pan: "x".repeat(21) });
+    expect(patchTooLong.status).toBe(400);
+    expect(patchTooLong.body.error.details.pan).toBeTruthy();
   });
 });
 
