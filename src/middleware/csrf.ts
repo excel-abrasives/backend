@@ -27,10 +27,15 @@ export function csrf(req: Request, _res: Response, next: NextFunction): void {
 
   const hasSessionCookie = typeof req.cookies?.ea_session === "string" && req.cookies.ea_session !== "";
 
-  // No cookie = no ambient credential to forge (also covers POST /auth/logout
-  // with no cookie, and Android Bearer requests whose token is expired/invalid:
-  // they must reach authenticate() and get 401 UNAUTHENTICATED, not CSRF 403).
-  if (!hasSessionCookie) return next();
+  if (!hasSessionCookie) {
+    // Logout with no cookie: no ambient credential to forge (body refreshToken only).
+    if (path === "/auth/logout") return next();
+    // Android Bearer requests carry no cookie; any Bearer value (valid, expired
+    // or garbage) skips CSRF so authenticate() returns 401 vs allow. All other
+    // cookie-less mutations (e.g. login, unknown routes) keep the CSRF check.
+    const header = req.headers.authorization;
+    if (typeof header === "string" && header.startsWith("Bearer ")) return next();
+  }
 
   const xrw = req.headers["x-requested-with"];
   const origin = req.headers.origin;

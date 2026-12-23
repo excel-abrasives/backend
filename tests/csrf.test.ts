@@ -29,15 +29,27 @@ function runCsrf(input: {
   return { err, nextCalled };
 }
 
-describe("csrf middleware ordering (cookie-less requests reach authenticate)", () => {
+describe("csrf middleware (cookie-less Bearer exemption narrowed)", () => {
   it("POST with garbage Bearer and no cookie → next() with no error", () => {
     const result = runCsrf({ headers: { authorization: "Bearer garbage" } });
     expect(result.err).toBeUndefined();
     expect(result.nextCalled).toBe(true);
   });
 
-  it("POST with no cookie and no Authorization → next() with no error", () => {
+  it("POST with no cookie and no Authorization → 403 FORBIDDEN", () => {
     const result = runCsrf({});
+    expect(result.nextCalled).toBe(false);
+    expect((result.err as { code?: string }).code).toBe("FORBIDDEN");
+  });
+
+  it("POST with no cookie and non-Bearer Authorization → 403 FORBIDDEN", () => {
+    const result = runCsrf({ headers: { authorization: "Basic abc" } });
+    expect(result.nextCalled).toBe(false);
+    expect((result.err as { code?: string }).code).toBe("FORBIDDEN");
+  });
+
+  it("POST /auth/logout with no cookie → next()", () => {
+    const result = runCsrf({ path: "/auth/logout" });
     expect(result.err).toBeUndefined();
     expect(result.nextCalled).toBe(true);
   });
@@ -72,7 +84,7 @@ describe("csrf middleware ordering (cookie-less requests reach authenticate)", (
   });
 });
 
-describe("csrf + real app: expired/invalid Bearer gets 401, not 403", () => {
+describe("csrf + real app", () => {
   it("POST /api/v1/visits with garbage Bearer and no cookie → 401 UNAUTHENTICATED", async () => {
     const res = await request(app)
       .post("/api/v1/visits")
@@ -82,14 +94,31 @@ describe("csrf + real app: expired/invalid Bearer gets 401, not 403", () => {
     expect(res.body.error.code).toBe("UNAUTHENTICATED");
   });
 
-  it("POST /api/v1/visits with no cookie and no Authorization → 401 UNAUTHENTICATED", async () => {
+  it("POST /api/v1/visits with no cookie and no Authorization → 403 FORBIDDEN from csrf", async () => {
     const res = await request(app).post("/api/v1/visits").send({});
-    expect(res.status).toBe(401);
-    expect(res.body.error.code).toBe("UNAUTHENTICATED");
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe("FORBIDDEN");
   });
 
-  it("unknown non-GET route with no cookie → 404 (no longer CSRF 403)", async () => {
-    const res = await request(app).post("/api/v1/does-not-exist").send({});
+  it("POST /api/v1/auth/login without X-Requested-With / Origin → 403 FORBIDDEN", async () => {
+    const res = await request(app)
+      .post("/api/v1/auth/login")
+      .send({ email: "nobody@test.local", password: "WrongPass123!" });
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe("FORBIDDEN");
+  });
+
+  it("unknown non-GET route with no cookie and Bearer → 404 (no longer CSRF 403)", async () => {
+    const res = await request(app)
+      .post("/api/v1/does-not-exist")
+      .set("Authorization", "Bearer not-a-valid-token")
+      .send({});
     expect(res.status).toBe(404);
+  });
+
+  it("unknown non-GET route with no cookie and no Authorization → 403 FORBIDDEN (BE-14 unchanged)", async () => {
+    const res = await request(app).post("/api/v1/does-not-exist").send({});
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe("FORBIDDEN");
   });
 });
