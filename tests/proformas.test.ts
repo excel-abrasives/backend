@@ -198,6 +198,7 @@ beforeAll(async () => {
     email: EXEC1_EMAIL,
     password: EXEC1_PASSWORD,
     role: "SALES_EXEC",
+    permissions: ["sales.work"],
     name: "Exec One",
   });
   exec1Id = exec1.id;
@@ -206,6 +207,7 @@ beforeAll(async () => {
     email: EXEC2_EMAIL,
     password: EXEC2_PASSWORD,
     role: "SALES_EXEC",
+    permissions: ["sales.work"],
     name: "Exec Two",
   });
   exec2Id = exec2.id;

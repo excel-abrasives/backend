@@ -614,19 +614,25 @@ describe("POST /api/v1/proformas/:id/dispatch", () => {
       waiting.body.items.map((item: { proforma: { id: string } }) => item.proforma.id),
     ).not.toContain(pi.id);
 
-    // Post-dispatch revise / cancel are blocked.
+    // Post-dispatch revise / cancel are blocked (DISPATCH lacks sales.work, D-53).
     const revise = await withCookie(
       request(app).post(`${API}/proformas/${pi.id}/revise`),
       dispatchCookie,
     ).send({});
-    expect(revise.status).toBe(409);
-    expect(revise.body.error.code).toBe("CONFLICT");
+    expect(revise.status).toBe(403);
+    expect(revise.body.error).toEqual({
+      code: "FORBIDDEN",
+      message: "Missing permission: sales.work",
+    });
     const cancel = await withCookie(
       request(app).post(`${API}/proformas/${pi.id}/cancel`),
       dispatchCookie,
     ).send({});
-    expect(cancel.status).toBe(409);
-    expect(cancel.body.error.code).toBe("CONFLICT");
+    expect(cancel.status).toBe(403);
+    expect(cancel.body.error).toEqual({
+      code: "FORBIDDEN",
+      message: "Missing permission: sales.work",
+    });
   });
 
   it("allows CREDIT dispatch at zero paid", async () => {

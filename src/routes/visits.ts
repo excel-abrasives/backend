@@ -10,7 +10,7 @@ import { getImageMeta } from "../lib/imageMeta.js";
 import { param } from "../lib/http.js";
 import { validateDecimalInput, type DecimalInputOptions } from "../lib/money.js";
 import { newId } from "../lib/ulid.js";
-import { authenticate } from "../middleware/auth.js";
+import { authenticate, requirePermission } from "../middleware/auth.js";
 import {
   canViewAllVisits,
   scopedCustomerWhere,
@@ -272,7 +272,11 @@ export function createVisitsRouter(limiters: AppLimiters | null = null): Router 
   });
 
   // ------------------------------------------------------------------ check-in
-  router.post("/", validateBody(createSchema), async (req, res, next) => {
+  router.post(
+    "/",
+    requirePermission("sales.work"),
+    validateBody(createSchema),
+    async (req, res, next) => {
     try {
       const body = req.body as z.infer<typeof createSchema>;
       const auth = req.auth!;
@@ -342,7 +346,8 @@ export function createVisitsRouter(limiters: AppLimiters | null = null): Router 
     } catch (err) {
       next(err);
     }
-  });
+    },
+  );
 
   // ------------------------------------------------------------------ photo file
   router.get("/photos/:photoId/file", async (req, res, next) => {

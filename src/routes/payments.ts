@@ -179,7 +179,11 @@ export function createPaymentsRouter(): Router {
   });
 
   // ------------------------------------------------------------------ claim
-  router.post("/", validateBody(createSchema), async (req, res, next) => {
+  router.post(
+    "/",
+    requirePermission("sales.work"),
+    validateBody(createSchema),
+    async (req, res, next) => {
     try {
       const body = req.body as z.infer<typeof createSchema>;
       const auth = req.auth!;
@@ -276,7 +280,8 @@ export function createPaymentsRouter(): Router {
     } catch (err) {
       next(err);
     }
-  });
+    },
+  );
 
   // ------------------------------------------------------------------ approve
   router.post(

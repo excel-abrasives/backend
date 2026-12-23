@@ -71,6 +71,7 @@ async function createUserDirect(input: {
   password: string;
   role: "ADMIN" | "SALES_EXEC";
   name: string;
+  permissions?: string[];
 }): Promise<{ id: string; name: string }> {
   const id = newId();
   await prisma.user.create({
@@ -81,7 +82,7 @@ async function createUserDirect(input: {
       phone: null,
       passwordHash: await hashPassword(input.password),
       role: input.role,
-      permissions: [],
+      permissions: input.permissions ?? [],
       isActive: true,
       mustChangePassword: false,
     },
@@ -182,6 +183,7 @@ beforeAll(async () => {
     email: EXEC1_EMAIL,
     password: EXEC1_PASSWORD,
     role: "SALES_EXEC",
+    permissions: ["sales.work"],
     name: "Exec One",
   });
   exec1Id = exec1.id;
@@ -190,6 +192,7 @@ beforeAll(async () => {
     email: EXEC2_EMAIL,
     password: EXEC2_PASSWORD,
     role: "SALES_EXEC",
+    permissions: ["sales.work"],
     name: "Exec Two",
   });
 

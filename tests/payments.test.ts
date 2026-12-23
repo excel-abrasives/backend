@@ -31,7 +31,6 @@ let approverName: string;
 let exec1Id: string;
 let exec1Name: string;
 let exec2Id: string;
-let managerId: string;
 let dispatchId: string;
 
 let adminCookie: string;
@@ -268,7 +267,7 @@ beforeAll(async () => {
     email: APPROVER_EMAIL,
     password: APPROVER_PASSWORD,
     role: "SALES_EXEC",
-    permissions: ["payments.approve"],
+    permissions: ["payments.approve", "sales.work"],
     name: "Asha Approver",
   });
   approverId = approver.id;
@@ -277,6 +276,7 @@ beforeAll(async () => {
     email: EXEC1_EMAIL,
     password: EXEC1_PASSWORD,
     role: "SALES_EXEC",
+    permissions: ["sales.work"],
     name: "Exec One",
   });
   exec1Id = exec1.id;
@@ -286,18 +286,17 @@ beforeAll(async () => {
       email: EXEC2_EMAIL,
       password: EXEC2_PASSWORD,
       role: "SALES_EXEC",
+      permissions: ["sales.work"],
       name: "Exec Two",
     })
   ).id;
-  managerId = (
-    await createUserDirect({
-      email: MANAGER_EMAIL,
-      password: MANAGER_PASSWORD,
-      role: "MANAGER",
-      permissions: ["proformas.view_all"],
-      name: "Mohan Manager",
-    })
-  ).id;
+  await createUserDirect({
+    email: MANAGER_EMAIL,
+    password: MANAGER_PASSWORD,
+    role: "MANAGER",
+    permissions: ["proformas.view_all"],
+    name: "Mohan Manager",
+  });
   dispatchId = (
     await createUserDirect({
       email: DISPATCH_EMAIL,
@@ -509,10 +508,13 @@ describe("POST /api/v1/payments (exec claim)", () => {
     const cancelledRes = await claimAs(exec1Cookie, cancelled.id);
     expect(cancelledRes.status).toBe(409);
 
-    // proformas.view_all (manager) widens the claim scope.
+    // proformas.view_all (manager) without sales.work cannot record a claim (D-53).
     const managerClaim = await claimAs(managerCookie, issued.id, "500.00");
-    expect(managerClaim.status).toBe(201);
-    expect(managerClaim.body.createdBy).toEqual({ id: managerId, name: "Mohan Manager" });
+    expect(managerClaim.status).toBe(403);
+    expect(managerClaim.body.error).toEqual({
+      code: "FORBIDDEN",
+      message: "Missing permission: sales.work",
+    });
 
     const adminClaim = await claimAs(adminCookie, issued.id, "600.00");
     expect(adminClaim.status).toBe(201);

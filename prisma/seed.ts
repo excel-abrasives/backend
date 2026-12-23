@@ -35,6 +35,7 @@ const ALL_PERMISSIONS = [
   "visits.view_all",
   "customers.assign",
   "data.import",
+  "sales.work",
 ] as const;
 
 const FORCE = process.argv.includes("--force");

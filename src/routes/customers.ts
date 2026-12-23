@@ -1,4 +1,4 @@
-import { Router, type Request } from "express";
+import { Router, type Request, type RequestHandler } from "express";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
@@ -172,6 +172,17 @@ function scopedCustomerWhereReq(req: Request, id: string): Prisma.CustomerWhereI
   return scopedCustomerWhere(req.auth!, id);
 }
 
+const requireSalesWorkOrAssign: RequestHandler = (req, _res, next) => {
+  const auth = req.auth!;
+  if (
+    auth.permissions.includes("sales.work") ||
+    auth.permissions.includes("customers.assign")
+  ) {
+    return next();
+  }
+  next(forbidden("Missing permission: sales.work"));
+};
+
 export function createCustomersRouter(): Router {
   const router = Router();
   router.use(authenticate());
@@ -232,7 +243,7 @@ export function createCustomersRouter(): Router {
     }
   });
 
-  router.post("/", validateBody(createSchema), async (req, res, next) => {
+  router.post("/", requirePermission("sales.work"), validateBody(createSchema), async (req, res, next) => {
     try {
       const body = req.body as z.infer<typeof createSchema>;
       const auth = req.auth!;
@@ -379,7 +390,11 @@ export function createCustomersRouter(): Router {
     }
   });
 
-  router.patch("/:id", validateBody(patchSchema), async (req, res, next) => {
+  router.patch(
+    "/:id",
+    requireSalesWorkOrAssign,
+    validateBody(patchSchema),
+    async (req, res, next) => {
     try {
       const id = param(req, "id");
       const body = req.body as z.infer<typeof patchSchema>;
@@ -469,7 +484,8 @@ export function createCustomersRouter(): Router {
     } catch (err) {
       next(err);
     }
-  });
+    },
+  );
 
   return router;
 }

@@ -414,7 +414,11 @@ export function createProformasRouter(): Router {
   });
 
   // ------------------------------------------------------------------ create draft
-  router.post("/", validateBody(createSchema), async (req, res, next) => {
+  router.post(
+    "/",
+    requirePermission("sales.work"),
+    validateBody(createSchema),
+    async (req, res, next) => {
     try {
       const body = req.body as z.infer<typeof createSchema>;
       const auth = req.auth!;
@@ -478,7 +482,8 @@ export function createProformasRouter(): Router {
     } catch (err) {
       next(err);
     }
-  });
+    },
+  );
 
   // ------------------------------------------------------------------ revisions list
   router.get("/:id/revisions", async (req, res, next) => {
@@ -510,7 +515,11 @@ export function createProformasRouter(): Router {
   });
 
   // ------------------------------------------------------------------ shares
-  router.post("/:id/shares", validateBody(shareSchema), async (req, res, next) => {
+  router.post(
+    "/:id/shares",
+    requirePermission("sales.work"),
+    validateBody(shareSchema),
+    async (req, res, next) => {
     try {
       const id = param(req, "id");
       const body = req.body as z.infer<typeof shareSchema>;
@@ -613,10 +622,11 @@ export function createProformasRouter(): Router {
     } catch (err) {
       next(err);
     }
-  });
+    },
+  );
 
   // ------------------------------------------------------------------ issue
-  router.post("/:id/issue", async (req, res, next) => {
+  router.post("/:id/issue", requirePermission("sales.work"), async (req, res, next) => {
     try {
       const id = param(req, "id");
 
@@ -669,7 +679,11 @@ export function createProformasRouter(): Router {
   });
 
   // ------------------------------------------------------------------ revise
-  router.post("/:id/revise", validateBody(reviseSchema), async (req, res, next) => {
+  router.post(
+    "/:id/revise",
+    requirePermission("sales.work"),
+    validateBody(reviseSchema),
+    async (req, res, next) => {
     try {
       const id = param(req, "id");
       const body = req.body as z.infer<typeof reviseSchema>;
@@ -760,10 +774,11 @@ export function createProformasRouter(): Router {
     } catch (err) {
       next(err);
     }
-  });
+    },
+  );
 
   // ------------------------------------------------------------------ cancel
-  router.post("/:id/cancel", async (req, res, next) => {
+  router.post("/:id/cancel", requirePermission("sales.work"), async (req, res, next) => {
     try {
       const id = param(req, "id");
       const body = parseCancelBody(req);
@@ -904,7 +919,11 @@ export function createProformasRouter(): Router {
   });
 
   // ------------------------------------------------------------------ patch draft
-  router.patch("/:id", validateBody(patchSchema), async (req, res, next) => {
+  router.patch(
+    "/:id",
+    requirePermission("sales.work"),
+    validateBody(patchSchema),
+    async (req, res, next) => {
     try {
       const id = param(req, "id");
       const body = req.body as z.infer<typeof patchSchema>;
@@ -994,10 +1013,11 @@ export function createProformasRouter(): Router {
     } catch (err) {
       next(err);
     }
-  });
+    },
+  );
 
   // ------------------------------------------------------------------ delete draft
-  router.delete("/:id", async (req, res, next) => {
+  router.delete("/:id", requirePermission("sales.work"), async (req, res, next) => {
     try {
       const id = param(req, "id");
 

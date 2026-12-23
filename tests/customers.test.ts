@@ -116,11 +116,13 @@ beforeAll(async () => {
     email: EXEC1_EMAIL,
     password: EXEC1_PASSWORD,
     role: "SALES_EXEC",
+    permissions: ["sales.work"],
   });
   exec2Id = await createUserDirect({
     email: EXEC2_EMAIL,
     password: EXEC2_PASSWORD,
     role: "SALES_EXEC",
+    permissions: ["sales.work"],
   });
   await createUserDirect({
     email: MANAGER_EMAIL,

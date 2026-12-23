@@ -11,6 +11,7 @@ export const PERMISSION_FLAGS = [
   "visits.view_all",
   "customers.assign",
   "data.import",
+  "sales.work",
 ] as const;
 
 export type Permission = (typeof PERMISSION_FLAGS)[number];
@@ -21,7 +22,7 @@ export const ALL_PERMISSIONS: Permission[] = [...PERMISSION_FLAGS];
 export const ROLE_DEFAULT_PERMISSIONS: Record<string, Permission[]> = {
   ADMIN: ALL_PERMISSIONS,
   EDITOR: ["products.manage", "enquiries.manage"],
-  SALES_EXEC: [],
+  SALES_EXEC: ["sales.work"],
   DISPATCH: ["dispatch.mark", "proformas.view_all"],
   MANAGER: [
     "proformas.view_all",
