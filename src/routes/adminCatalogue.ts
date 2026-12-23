@@ -6,6 +6,7 @@ import { conflict, notFound, validationError } from "../lib/errors.js";
 import { param } from "../lib/http.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
 import { newId } from "../lib/ulid.js";
+import { deriveUniqueSlug, withDerivedSlugRetry } from "../lib/slug.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
 import { audit } from "../services/audit.js";
@@ -135,7 +136,7 @@ const imageInput = z
 
 const productCreateSchema = z
   .object({
-    slug: slugField(160),
+    slug: slugField(160).optional(),
     categoryId: z.string().trim().min(1).max(26),
     name: z.string().trim().min(1).max(160),
     tagline: z.string().max(255),
@@ -222,7 +223,7 @@ const specTablePatchSchema = z
 
 const categoryCreateSchema = z
   .object({
-    slug: slugField(120),
+    slug: slugField(120).optional(),
     name: z.string().trim().min(1).max(160),
     short: z.string().trim().min(1).max(120),
     blurb: z.string().max(4000),
@@ -242,7 +243,7 @@ const categoryPatchSchema = z
 
 const industryCreateSchema = z
   .object({
-    slug: slugField(120),
+    slug: slugField(120).optional(),
     name: z.string().trim().min(1).max(160),
     description: z.string().max(4000),
     image: nullableString(255),
@@ -442,99 +443,104 @@ export function createAdminCatalogueRouter(): Router {
   router.post("/products", validateBody(productCreateSchema), async (req, res, next) => {
     try {
       const body = req.body as z.infer<typeof productCreateSchema>;
-      const product = await prisma.$transaction(async (tx) => {
-        await assertCategoryExists(tx, body.categoryId);
-        const industryIds = await assertIndustriesExist(tx, body.industryIds);
-        const productId = newId();
+      const derived = body.slug === undefined;
+      const product = await withDerivedSlugRetry(derived, () =>
+        prisma.$transaction(async (tx) => {
+          await assertCategoryExists(tx, body.categoryId);
+          const industryIds = await assertIndustriesExist(tx, body.industryIds);
+          const productId = newId();
+          const slug =
+            body.slug ?? (await deriveUniqueSlug(tx, "product", body.name, 160, "product"));
 
-        await tx.product.create({
-          data: {
-            id: productId,
-            slug: body.slug,
-            categoryId: body.categoryId,
-            name: body.name,
-            tagline: body.tagline,
-            summary: body.summary,
-            intro: body.intro as Prisma.InputJsonValue,
-            highlights: body.highlights as Prisma.InputJsonValue,
-            facts: body.facts as Prisma.InputJsonValue,
-            applications: body.applications as Prisma.InputJsonValue,
-            image: body.image,
-            imageTone: body.imageTone ?? null,
-            altImage: body.altImage ?? null,
-            closeNote: body.closeNote ?? null,
-            seoTitle: body.seoTitle ?? null,
-            seoDescription: body.seoDescription ?? null,
-            sortIndex: body.sortIndex,
-            onSite: body.onSite,
-            images: {
-              create: body.images.map((img) => ({
-                id: newId(),
-                url: img.url,
-                alt: img.alt ?? null,
-                sortIndex: img.sortIndex,
-              })),
+          await tx.product.create({
+            data: {
+              id: productId,
+              slug,
+              categoryId: body.categoryId,
+              name: body.name,
+              tagline: body.tagline,
+              summary: body.summary,
+              intro: body.intro as Prisma.InputJsonValue,
+              highlights: body.highlights as Prisma.InputJsonValue,
+              facts: body.facts as Prisma.InputJsonValue,
+              applications: body.applications as Prisma.InputJsonValue,
+              image: body.image,
+              imageTone: body.imageTone ?? null,
+              altImage: body.altImage ?? null,
+              closeNote: body.closeNote ?? null,
+              seoTitle: body.seoTitle ?? null,
+              seoDescription: body.seoDescription ?? null,
+              sortIndex: body.sortIndex,
+              onSite: body.onSite,
+              images: {
+                create: body.images.map((img) => ({
+                  id: newId(),
+                  url: img.url,
+                  alt: img.alt ?? null,
+                  sortIndex: img.sortIndex,
+                })),
+              },
+              industryProducts: {
+                create: industryIds.map((industryId, sortIndex) => ({ industryId, sortIndex })),
+              },
+              variants: {
+                create: body.variants.map((variant) => ({
+                  id: newId(),
+                  variantKey: variant.variantKey,
+                  name: variant.name,
+                  group: variant.group ?? null,
+                  description: variant.description,
+                  features: variant.features as Prisma.InputJsonValue,
+                  image: variant.image ?? null,
+                  note: variant.note ?? null,
+                  sortIndex: variant.sortIndex,
+                  specGroups: {
+                    create: variant.specGroups.map((group) => ({
+                      id: newId(),
+                      title: group.title ?? null,
+                      sortIndex: group.sortIndex,
+                      rows: {
+                        create: group.rows.map((row) => ({
+                          id: newId(),
+                          label: row.label,
+                          value: row.value,
+                          sortIndex: row.sortIndex,
+                        })),
+                      },
+                    })),
+                  },
+                  specTables: {
+                    create: variant.specTables.map((table) => ({
+                      id: newId(),
+                      title: table.title ?? null,
+                      columns: table.columns as Prisma.InputJsonValue,
+                      rows: table.rows as Prisma.InputJsonValue,
+                      note: table.note ?? null,
+                      sortIndex: table.sortIndex,
+                    })),
+                  },
+                })),
+              },
             },
-            industryProducts: {
-              create: industryIds.map((industryId, sortIndex) => ({ industryId, sortIndex })),
-            },
-            variants: {
-              create: body.variants.map((variant) => ({
-                id: newId(),
-                variantKey: variant.variantKey,
-                name: variant.name,
-                group: variant.group ?? null,
-                description: variant.description,
-                features: variant.features as Prisma.InputJsonValue,
-                image: variant.image ?? null,
-                note: variant.note ?? null,
-                sortIndex: variant.sortIndex,
-                specGroups: {
-                  create: variant.specGroups.map((group) => ({
-                    id: newId(),
-                    title: group.title ?? null,
-                    sortIndex: group.sortIndex,
-                    rows: {
-                      create: group.rows.map((row) => ({
-                        id: newId(),
-                        label: row.label,
-                        value: row.value,
-                        sortIndex: row.sortIndex,
-                      })),
-                    },
-                  })),
-                },
-                specTables: {
-                  create: variant.specTables.map((table) => ({
-                    id: newId(),
-                    title: table.title ?? null,
-                    columns: table.columns as Prisma.InputJsonValue,
-                    rows: table.rows as Prisma.InputJsonValue,
-                    note: table.note ?? null,
-                    sortIndex: table.sortIndex,
-                  })),
-                },
-              })),
-            },
-          },
-        });
+          });
 
-        await audit(
-          {
-            ...auditBase(req),
-            action: "product.created",
-            entityType: "product",
-            entityId: productId,
-            meta: { slug: body.slug, name: body.name },
-          },
-          tx,
-        );
+          await audit(
+            {
+              ...auditBase(req),
+              action: "product.created",
+              entityType: "product",
+              entityId: productId,
+              meta: { slug, name: body.name },
+            },
+            tx,
+          );
 
-        return tx.product.findUniqueOrThrow({
-          where: { id: productId },
-          include: productDetailInclude,
-        });
-      });
+          return tx.product.findUniqueOrThrow({
+            where: { id: productId },
+            include: productDetailInclude,
+          });
+        }),
+      );
 
       res.status(201).json(serializeAdminProductDetail(product));
       void scheduleRevalidate([`product:${product.slug}`]);
@@ -1287,30 +1293,35 @@ export function createAdminCatalogueRouter(): Router {
   router.post("/categories", validateBody(categoryCreateSchema), async (req, res, next) => {
     try {
       const body = req.body as z.infer<typeof categoryCreateSchema>;
-      const category = await prisma.$transaction(async (tx) => {
-        const id = newId();
-        await tx.category.create({
-          data: {
-            id,
-            slug: body.slug,
-            name: body.name,
-            short: body.short,
-            blurb: body.blurb,
-            sortIndex: body.sortIndex,
-          },
-        });
-        await audit(
-          {
-            ...auditBase(req),
-            action: "category.created",
-            entityType: "category",
-            entityId: id,
-            meta: { slug: body.slug, name: body.name },
-          },
-          tx,
-        );
-        return tx.category.findUniqueOrThrow({ where: { id }, include: categoryInclude });
-      });
+      const derived = body.slug === undefined;
+      const category = await withDerivedSlugRetry(derived, () =>
+        prisma.$transaction(async (tx) => {
+          const slug =
+            body.slug ?? (await deriveUniqueSlug(tx, "category", body.name, 120, "category"));
+          const id = newId();
+          await tx.category.create({
+            data: {
+              id,
+              slug,
+              name: body.name,
+              short: body.short,
+              blurb: body.blurb,
+              sortIndex: body.sortIndex,
+            },
+          });
+          await audit(
+            {
+              ...auditBase(req),
+              action: "category.created",
+              entityType: "category",
+              entityId: id,
+              meta: { slug, name: body.name },
+            },
+            tx,
+          );
+          return tx.category.findUniqueOrThrow({ where: { id }, include: categoryInclude });
+        }),
+      );
       res.status(201).json(serializeCategory(category));
     } catch (err) {
       next(err);
@@ -1417,34 +1428,39 @@ export function createAdminCatalogueRouter(): Router {
   router.post("/industries", validateBody(industryCreateSchema), async (req, res, next) => {
     try {
       const body = req.body as z.infer<typeof industryCreateSchema>;
-      const industry = await prisma.$transaction(async (tx) => {
-        const productIds = await assertProductsExist(tx, body.productIds);
-        const id = newId();
-        await tx.industry.create({
-          data: {
-            id,
-            slug: body.slug,
-            name: body.name,
-            description: body.description,
-            image: body.image ?? null,
-            sortIndex: body.sortIndex,
-            industryProducts: {
-              create: productIds.map((productId, sortIndex) => ({ productId, sortIndex })),
+      const derived = body.slug === undefined;
+      const industry = await withDerivedSlugRetry(derived, () =>
+        prisma.$transaction(async (tx) => {
+          const productIds = await assertProductsExist(tx, body.productIds);
+          const slug =
+            body.slug ?? (await deriveUniqueSlug(tx, "industry", body.name, 120, "industry"));
+          const id = newId();
+          await tx.industry.create({
+            data: {
+              id,
+              slug,
+              name: body.name,
+              description: body.description,
+              image: body.image ?? null,
+              sortIndex: body.sortIndex,
+              industryProducts: {
+                create: productIds.map((productId, sortIndex) => ({ productId, sortIndex })),
+              },
             },
-          },
-        });
-        await audit(
-          {
-            ...auditBase(req),
-            action: "industry.created",
-            entityType: "industry",
-            entityId: id,
-            meta: { slug: body.slug, name: body.name },
-          },
-          tx,
-        );
-        return tx.industry.findUniqueOrThrow({ where: { id }, include: industryInclude });
-      });
+          });
+          await audit(
+            {
+              ...auditBase(req),
+              action: "industry.created",
+              entityType: "industry",
+              entityId: id,
+              meta: { slug, name: body.name },
+            },
+            tx,
+          );
+          return tx.industry.findUniqueOrThrow({ where: { id }, include: industryInclude });
+        }),
+      );
       res.status(201).json(serializeIndustry(industry));
     } catch (err) {
       next(err);

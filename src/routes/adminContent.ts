@@ -5,6 +5,7 @@ import { prisma } from "../db.js";
 import { notFound } from "../lib/errors.js";
 import { param } from "../lib/http.js";
 import { newId } from "../lib/ulid.js";
+import { deriveUniqueSlug, withDerivedSlugRetry } from "../lib/slug.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
 import { audit } from "../services/audit.js";
@@ -36,7 +37,7 @@ function auditBase(req: Request) {
 
 const pageCreateSchema = z
   .object({
-    slug: slugField(160),
+    slug: slugField(160).optional(),
     title: z.string().trim().min(1).max(200),
     body: z.string().max(4000),
     seoTitle: nullableString(200),
@@ -162,31 +163,36 @@ export function createAdminContentRouter(): Router {
   router.post("/pages", validateBody(pageCreateSchema), async (req, res, next) => {
     try {
       const body = req.body as z.infer<typeof pageCreateSchema>;
-      const page = await prisma.$transaction(async (tx) => {
-        const id = newId();
-        await tx.page.create({
-          data: {
-            id,
-            slug: body.slug,
-            title: body.title,
-            body: body.body,
-            seoTitle: body.seoTitle ?? null,
-            seoDescription: body.seoDescription ?? null,
-            isPublished: body.isPublished,
-          },
-        });
-        await audit(
-          {
-            ...auditBase(req),
-            action: "page.created",
-            entityType: "page",
-            entityId: id,
-            meta: { slug: body.slug, title: body.title },
-          },
-          tx,
-        );
-        return tx.page.findUniqueOrThrow({ where: { id } });
-      });
+      const derived = body.slug === undefined;
+      const page = await withDerivedSlugRetry(derived, () =>
+        prisma.$transaction(async (tx) => {
+          const slug =
+            body.slug ?? (await deriveUniqueSlug(tx, "page", body.title, 160, "page"));
+          const id = newId();
+          await tx.page.create({
+            data: {
+              id,
+              slug,
+              title: body.title,
+              body: body.body,
+              seoTitle: body.seoTitle ?? null,
+              seoDescription: body.seoDescription ?? null,
+              isPublished: body.isPublished,
+            },
+          });
+          await audit(
+            {
+              ...auditBase(req),
+              action: "page.created",
+              entityType: "page",
+              entityId: id,
+              meta: { slug, title: body.title },
+            },
+            tx,
+          );
+          return tx.page.findUniqueOrThrow({ where: { id } });
+        }),
+      );
       res.status(201).json(serializePage(page));
     } catch (err) {
       next(err);

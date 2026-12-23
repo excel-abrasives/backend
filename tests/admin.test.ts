@@ -1167,3 +1167,140 @@ describe("authenticated sales catalogue", () => {
     expect(missing.status).toBe(404);
   });
 });
+
+describe("D-51 derived slugs", () => {
+  it("derives product slugs from name and de-duplicates collisions", async () => {
+    const first = await withCookie(
+      request(app).post("/api/v1/admin/products"),
+      adminCookie,
+    ).send(fullProductPayload({ slug: undefined, name: "Single Pass Honing Tool", sortIndex: 30 }));
+    expect(first.status).toBe(201);
+    expect(first.body.slug).toBe("single-pass-honing-tool");
+
+    const productAudit = await prisma.auditLog.findFirst({
+      where: { action: "product.created", entityId: first.body.id as string },
+    });
+    expect(productAudit!.meta).toEqual({
+      slug: "single-pass-honing-tool",
+      name: "Single Pass Honing Tool",
+    });
+
+    const second = await withCookie(
+      request(app).post("/api/v1/admin/products"),
+      adminCookie,
+    ).send(fullProductPayload({ slug: undefined, name: "Single Pass Honing Tool", sortIndex: 31 }));
+    expect(second.status).toBe(201);
+    expect(second.body.slug).toBe("single-pass-honing-tool-2");
+  });
+
+  it("uses the product fallback for an emoji/punctuation-only name", async () => {
+    const res = await withCookie(
+      request(app).post("/api/v1/admin/products"),
+      adminCookie,
+    ).send(fullProductPayload({ slug: undefined, name: "🚀 — !!!", sortIndex: 32 }));
+    expect(res.status).toBe(201);
+    expect(res.body.slug).toBe("product");
+  });
+
+  it("keeps the slug on rename and still supports an explicit slug change redirect", async () => {
+    const created = await withCookie(
+      request(app).post("/api/v1/admin/products"),
+      adminCookie,
+    ).send(fullProductPayload({ slug: undefined, name: "Stable Slug Product", sortIndex: 33 }));
+    expect(created.status).toBe(201);
+    expect(created.body.slug).toBe("stable-slug-product");
+
+    const renamed = await withCookie(
+      request(app).patch(`/api/v1/admin/products/${created.body.id as string}`),
+      adminCookie,
+    ).send({ name: "Renamed Stable Product" });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.name).toBe("Renamed Stable Product");
+    expect(renamed.body.slug).toBe("stable-slug-product");
+    expect(
+      await prisma.redirect.count({ where: { fromPath: "/products/stable-slug-product" } }),
+    ).toBe(0);
+
+    const slugChanged = await withCookie(
+      request(app).patch(`/api/v1/admin/products/${created.body.id as string}`),
+      adminCookie,
+    ).send({ slug: "stable-explicit-slug" });
+    expect(slugChanged.status).toBe(200);
+    expect(slugChanged.body.slug).toBe("stable-explicit-slug");
+    const redirect = await prisma.redirect.findUnique({
+      where: { fromPath: "/products/stable-slug-product" },
+    });
+    expect(redirect).toMatchObject({
+      toPath: "/products/stable-explicit-slug",
+      statusCode: 301,
+    });
+  });
+
+  it("derives page slugs from title and de-duplicates collisions", async () => {
+    const first = await withCookie(
+      request(app).post("/api/v1/admin/pages"),
+      adminCookie,
+    ).send({ title: "Our Quality Promise", body: "Body" });
+    expect(first.status).toBe(201);
+    expect(first.body.slug).toBe("our-quality-promise");
+    const pageAudit = await prisma.auditLog.findFirst({
+      where: { action: "page.created", entityId: first.body.id as string },
+    });
+    expect(pageAudit!.meta).toEqual({ slug: "our-quality-promise", title: "Our Quality Promise" });
+
+    const second = await withCookie(
+      request(app).post("/api/v1/admin/pages"),
+      adminCookie,
+    ).send({ title: "Our Quality Promise", body: "Body" });
+    expect(second.status).toBe(201);
+    expect(second.body.slug).toBe("our-quality-promise-2");
+  });
+
+  it("derives category and industry slugs from name", async () => {
+    const category = await withCookie(
+      request(app).post("/api/v1/admin/categories"),
+      adminCookie,
+    ).send({ name: "Bonded Abrasives", short: "Bonded", blurb: "Blurb", sortIndex: 40 });
+    expect(category.status).toBe(201);
+    expect(category.body.slug).toBe("bonded-abrasives");
+    const catAudit = await prisma.auditLog.findFirst({
+      where: { action: "category.created", entityId: category.body.id as string },
+    });
+    expect(catAudit!.meta).toEqual({ slug: "bonded-abrasives", name: "Bonded Abrasives" });
+
+    const industry = await withCookie(
+      request(app).post("/api/v1/admin/industries"),
+      adminCookie,
+    ).send({ name: "Rail & Metro", description: "Desc", sortIndex: 40 });
+    expect(industry.status).toBe(201);
+    expect(industry.body.slug).toBe("rail-metro");
+    const indAudit = await prisma.auditLog.findFirst({
+      where: { action: "industry.created", entityId: industry.body.id as string },
+    });
+    expect(indAudit!.meta).toEqual({ slug: "rail-metro", name: "Rail & Metro" });
+  });
+
+  it("keeps explicit slugs, validates them and rejects explicit duplicates with 409", async () => {
+    const explicit = await withCookie(
+      request(app).post("/api/v1/admin/pages"),
+      adminCookie,
+    ).send({ slug: "explicit-page-slug", title: "Different Title", body: "Body" });
+    expect(explicit.status).toBe(201);
+    expect(explicit.body.slug).toBe("explicit-page-slug");
+
+    const invalid = await withCookie(
+      request(app).post("/api/v1/admin/pages"),
+      adminCookie,
+    ).send({ slug: "Bad Slug!", title: "Invalid", body: "Body" });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.error.code).toBe("VALIDATION_ERROR");
+    expect(invalid.body.error.details.slug).toBeTruthy();
+
+    const duplicate = await withCookie(
+      request(app).post("/api/v1/admin/pages"),
+      adminCookie,
+    ).send({ slug: "explicit-page-slug", title: "Duplicate", body: "Body" });
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body.error.code).toBe("CONFLICT");
+  });
+});
