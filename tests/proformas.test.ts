@@ -6,11 +6,10 @@ import { createApp } from "../src/app.js";
 import { config } from "../src/config.js";
 import { prisma } from "../src/db.js";
 import { newId } from "../src/lib/ulid.js";
-import { hashPassword } from "../src/services/auth.js";
 import { fiscalYearFor } from "../src/services/numbering.js";
 import { listFiles } from "../src/services/storage.js";
 import { resetDb } from "./db.js";
-import { withCookie, login } from "./helpers.ts";
+import { withCookie, login, createUserDirect } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:5173";
 const ADMIN_EMAIL = "proformas-admin@test.local";
@@ -43,31 +42,6 @@ let creditCustomerId: string;
 let fullCustomerId: string;
 let advNullCustomerId: string;
 let exec2CustomerId: string;
-async function createUserDirect(input: {
-  email: string;
-  password: string;
-  role: "ADMIN" | "MANAGER" | "SALES_EXEC";
-  permissions?: string[];
-  name?: string;
-}): Promise<{ id: string; name: string }> {
-  const id = newId();
-  const name = input.name ?? `User ${input.email}`;
-  await prisma.user.create({
-    data: {
-      id,
-      name,
-      email: input.email,
-      phone: null,
-      passwordHash: await hashPassword(input.password),
-      role: input.role,
-      permissions: input.permissions ?? [],
-      isActive: true,
-      mustChangePassword: false,
-    },
-  });
-  return { id, name };
-}
-
 async function createCustomerDirect(input: {
   createdBy: string;
   ownerId?: string | null;

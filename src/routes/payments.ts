@@ -2,7 +2,14 @@ import { Router } from "express";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
-import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
+import {
+  dateIdKeysetBefore,
+  decodeDateIdCursor,
+  encodeDateIdCursor,
+  paginate,
+  parseLimit,
+  type DateIdCursor,
+} from "../lib/pagination.js";
 import { conflict, notFound } from "../lib/errors.js";
 import { isValidDateOnly, todayIstDateString } from "../lib/dates.js";
 import { param } from "../lib/http.js";
@@ -66,19 +73,8 @@ const rejectSchema = z
   })
   .strict();
 
-interface PaymentCursor {
-  c: Date;
-  i: string;
-}
-
-function decodePaymentCursor(raw: string): PaymentCursor {
-  return decodeCursor(raw, (record) => {
-    if (typeof record.c === "string" && typeof record.i === "string" && record.i.length > 0) {
-      const date = new Date(record.c);
-      if (!Number.isNaN(date.getTime())) return { c: date, i: record.i };
-    }
-    return null;
-  });
+function decodePaymentCursor(raw: string): DateIdCursor {
+  return decodeDateIdCursor(raw);
 }
 
 interface PushPlan {
@@ -107,12 +103,7 @@ export function createPaymentsRouter(): Router {
       if (query.proformaId !== undefined) and.push({ proformaId: query.proformaId });
       if (query.customerId !== undefined) and.push({ customerId: query.customerId });
       if (cursor !== undefined) {
-        and.push({
-          OR: [
-            { createdAt: { lt: cursor.c } },
-            { createdAt: cursor.c, id: { lt: cursor.i } },
-          ],
-        });
+        and.push(dateIdKeysetBefore<Prisma.PaymentWhereInput>("createdAt", cursor));
       }
 
       const rows = await prisma.payment.findMany({
@@ -122,13 +113,9 @@ export function createPaymentsRouter(): Router {
         take: limit + 1,
       });
 
-      const hasMore = rows.length > limit;
-      const pageRows = hasMore ? rows.slice(0, limit) : rows;
-      const last = pageRows[pageRows.length - 1];
-      const nextCursor =
-        hasMore && last
-          ? encodeCursor({ c: last.createdAt.toISOString(), i: last.id })
-          : null;
+      const { pageRows, nextCursor } = paginate(rows, limit, (last) =>
+        encodeDateIdCursor({ c: last.createdAt, i: last.id }),
+      );
 
       res.status(200).json({
         items: pageRows.map(serializePayment),

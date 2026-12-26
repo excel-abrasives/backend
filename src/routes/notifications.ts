@@ -2,7 +2,14 @@ import { Router } from "express";
 import { z } from "zod";
 import type { Notification, Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
-import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
+import {
+  dateIdKeysetBefore,
+  decodeDateIdCursor,
+  encodeDateIdCursor,
+  paginate,
+  parseLimit,
+  type DateIdCursor,
+} from "../lib/pagination.js";
 import { notFound } from "../lib/errors.js";
 import { param } from "../lib/http.js";
 import { authenticate } from "../middleware/auth.js";
@@ -16,19 +23,8 @@ const listQuerySchema = z
   })
   .strict();
 
-interface NotificationCursor {
-  c: Date;
-  i: string;
-}
-
-function decodeNotificationCursor(raw: string): NotificationCursor {
-  return decodeCursor(raw, (record) => {
-    if (typeof record.c === "string" && typeof record.i === "string" && record.i.length > 0) {
-      const date = new Date(record.c);
-      if (!Number.isNaN(date.getTime())) return { c: date, i: record.i };
-    }
-    return null;
-  });
+function decodeNotificationCursor(raw: string): DateIdCursor {
+  return decodeDateIdCursor(raw);
 }
 
 interface NotificationResponse {
@@ -72,12 +68,7 @@ export function createNotificationsRouter(): Router {
         and.push({ readAt: null });
       }
       if (cursor !== undefined) {
-        and.push({
-          OR: [
-            { createdAt: { lt: cursor.c } },
-            { createdAt: cursor.c, id: { lt: cursor.i } },
-          ],
-        });
+        and.push(dateIdKeysetBefore<Prisma.NotificationWhereInput>("createdAt", cursor));
       }
 
       const [rows, unreadCount] = await Promise.all([
@@ -89,13 +80,9 @@ export function createNotificationsRouter(): Router {
         prisma.notification.count({ where: { userId: auth.user.id, readAt: null } }),
       ]);
 
-      const hasMore = rows.length > limit;
-      const pageRows = hasMore ? rows.slice(0, limit) : rows;
-      const last = pageRows[pageRows.length - 1];
-      const nextCursor =
-        hasMore && last
-          ? encodeCursor({ c: last.createdAt.toISOString(), i: last.id })
-          : null;
+      const { pageRows, nextCursor } = paginate(rows, limit, (last) =>
+        encodeDateIdCursor({ c: last.createdAt, i: last.id }),
+      );
 
       res.status(200).json({
         items: pageRows.map(serializeNotification),

@@ -7,7 +7,10 @@ import { ALL_PERMISSIONS, ROLE_DEFAULT_PERMISSIONS } from "../src/lib/permission
 import { newId } from "../src/lib/ulid.js";
 import { hashPassword } from "../src/services/auth.js";
 import { resetDb } from "./db.js";
-import { extractCookie, withCookie, login } from "./helpers.ts";
+import { extractCookie, withCookie, login, createUserDirect } from "./helpers.ts";
+
+const createUserId = async (input: Parameters<typeof createUserDirect>[0]): Promise<string> =>
+  (await createUserDirect(input)).id;
 
 const ORIGIN = "http://localhost:5173";
 const ADMIN_EMAIL = "settings-admin@test.local";
@@ -19,41 +22,17 @@ let app: Express;
 let adminId: string;
 let adminCookie: string;
 let execCookie: string;
-async function createUserDirect(input: {
-  email: string;
-  password: string;
-  role: "ADMIN" | "MANAGER" | "SALES_EXEC" | "EDITOR" | "DISPATCH";
-  permissions?: string[];
-  phone?: string | null;
-}): Promise<string> {
-  const id = newId();
-  await prisma.user.create({
-    data: {
-      id,
-      name: `User ${input.email}`,
-      email: input.email,
-      phone: input.phone ?? null,
-      passwordHash: await hashPassword(input.password),
-      role: input.role,
-      permissions: input.permissions ?? [],
-      isActive: true,
-      mustChangePassword: false,
-    },
-  });
-  return id;
-}
-
 beforeAll(async () => {
   app = createApp({ rateLimits: "off" });
   await resetDb();
 
-  adminId = await createUserDirect({
+  adminId = await createUserId({
     email: ADMIN_EMAIL,
     password: ADMIN_PASSWORD,
     role: "ADMIN",
     permissions: [...ALL_PERMISSIONS],
   });
-  await createUserDirect({
+  await createUserId({
     email: EXEC_EMAIL,
     password: EXEC_PASSWORD,
     role: "SALES_EXEC",
@@ -459,7 +438,7 @@ describe("users", () => {
     // A non-admin with users.manage tries to deactivate/demote the only active ADMIN.
     const managerEmail = "user-manager@test.local";
     const managerPassword = "ManagerPass123!";
-    const managerId = await createUserDirect({
+    const managerId = await createUserId({
       email: managerEmail,
       password: managerPassword,
       role: "MANAGER",
@@ -571,7 +550,7 @@ describe("users", () => {
     expect(unknown.status).toBe(404);
     expect(unknown.body.error.code).toBe("NOT_FOUND");
 
-    const activeId = await createUserDirect({
+    const activeId = await createUserId({
       email: "delete-active@test.local",
       password: "DeleteActivePass123!",
       role: "EDITOR",
@@ -586,7 +565,7 @@ describe("users", () => {
   });
 
   it("DELETE refuses a deactivated user with business records and reports only non-zero counts", async () => {
-    const id = await createUserDirect({
+    const id = await createUserId({
       email: "delete-records@test.local",
       password: "DeleteRecordsPass123!",
       role: "SALES_EXEC",
@@ -613,7 +592,7 @@ describe("users", () => {
   });
 
   it("DELETE refuses a deactivated user who only owns a customer (ownerId) without creating it", async () => {
-    const id = await createUserDirect({
+    const id = await createUserId({
       email: "delete-owner-only@test.local",
       password: "DeleteOwnerOnlyPass123!",
       role: "SALES_EXEC",
@@ -643,7 +622,7 @@ describe("users", () => {
   it("DELETE removes a deactivated user with no records, cascades children, keeps audit history with NULL actor", async () => {
     const email = "delete-ok@test.local";
     const password = "DeleteOkPass123!";
-    const id = await createUserDirect({
+    const id = await createUserId({
       email,
       password,
       role: "DISPATCH",

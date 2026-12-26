@@ -5,9 +5,11 @@ import ExcelJS from "exceljs";
 import { createApp } from "../src/app.js";
 import { prisma } from "../src/db.js";
 import { newId } from "../src/lib/ulid.js";
-import { hashPassword } from "../src/services/auth.js";
 import { resetDb } from "./db.js";
-import { withCookie, login } from "./helpers.ts";
+import { withCookie, login, createUserDirect } from "./helpers.ts";
+
+const createUserId = async (input: Parameters<typeof createUserDirect>[0]): Promise<string> =>
+  (await createUserDirect(input)).id;
 
 const ORIGIN = "http://localhost:5173";
 const API = "/api/v1";
@@ -30,30 +32,6 @@ let managerCookie: string;
 let execCookie: string;
 let existingCustomerId: string;
 let mixedBuffer: Buffer;
-async function createUserDirect(input: {
-  email: string;
-  password: string;
-  role: "ADMIN" | "MANAGER" | "SALES_EXEC";
-  permissions?: string[];
-  isActive?: boolean;
-}): Promise<string> {
-  const id = newId();
-  await prisma.user.create({
-    data: {
-      id,
-      name: `User ${input.email}`,
-      email: input.email,
-      phone: null,
-      passwordHash: await hashPassword(input.password),
-      role: input.role,
-      permissions: input.permissions ?? [],
-      isActive: input.isActive ?? true,
-      mustChangePassword: false,
-    },
-  });
-  return id;
-}
-
 async function makeXlsx(rows: unknown[][]): Promise<Buffer> {
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet("Customers");
@@ -108,33 +86,33 @@ beforeAll(async () => {
   app = createApp({ rateLimits: "off" });
   await resetDb();
 
-  adminId = await createUserDirect({
+  adminId = await createUserId({
     email: ADMIN_EMAIL,
     password: ADMIN_PASSWORD,
     role: "ADMIN",
   });
-  managerId = await createUserDirect({
+  managerId = await createUserId({
     email: MANAGER_EMAIL,
     password: MANAGER_PASSWORD,
     role: "MANAGER",
     permissions: ["data.import"],
   });
-  await createUserDirect({
+  await createUserId({
     email: EXEC_EMAIL,
     password: EXEC_PASSWORD,
     role: "SALES_EXEC",
   });
-  ownerExecId = await createUserDirect({
+  ownerExecId = await createUserId({
     email: "import-owner@test.local",
     password: "ImportOwnerPass123!",
     role: "SALES_EXEC",
   });
-  existingOwnerExecId = await createUserDirect({
+  existingOwnerExecId = await createUserId({
     email: "import-existing-owner@test.local",
     password: "ImportExistingOwnerPass123!",
     role: "SALES_EXEC",
   });
-  inactiveExecId = await createUserDirect({
+  inactiveExecId = await createUserId({
     email: "import-inactive@test.local",
     password: "ImportInactivePass123!",
     role: "SALES_EXEC",

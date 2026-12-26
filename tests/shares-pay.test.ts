@@ -6,11 +6,10 @@ import { createApp } from "../src/app.js";
 import { config } from "../src/config.js";
 import { prisma } from "../src/db.js";
 import { newId } from "../src/lib/ulid.js";
-import { hashPassword } from "../src/services/auth.js";
 import { buildUpiUri } from "../src/services/upi.js";
 import { sendProformaEmail, type ProformaEmailInput } from "../src/services/email.js";
 import { resetDb } from "./db.js";
-import { withCookie, login } from "./helpers.ts";
+import { withCookie, login, createUserDirect } from "./helpers.ts";
 
 vi.mock("../src/services/email.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/services/email.js")>();
@@ -40,30 +39,6 @@ let productId: string;
 let variantId: string;
 let customerId: string;
 let customerName: string;
-async function createUserDirect(input: {
-  email: string;
-  password: string;
-  role: "ADMIN" | "SALES_EXEC";
-  name: string;
-  permissions?: string[];
-}): Promise<{ id: string; name: string }> {
-  const id = newId();
-  await prisma.user.create({
-    data: {
-      id,
-      name: input.name,
-      email: input.email,
-      phone: null,
-      passwordHash: await hashPassword(input.password),
-      role: input.role,
-      permissions: input.permissions ?? [],
-      isActive: true,
-      mustChangePassword: false,
-    },
-  });
-  return { id, name: input.name };
-}
-
 async function createIssuedProforma(cookie: string): Promise<request.Response> {
   const draft = await withCookie(request(app).post(`${API}/proformas`), cookie, ORIGIN).send({
     customerId,

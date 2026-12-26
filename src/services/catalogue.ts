@@ -4,6 +4,15 @@ import type {
   VariantSpecRow,
   VariantSpecTable,
 } from "@prisma/client";
+import { prisma } from "../db.js";
+import {
+  decodeSortIndexCursor,
+  encodeSortIndexCursor,
+  paginate,
+  sortIndexKeysetAfter,
+  type SortIndexCursor,
+} from "../lib/pagination.js";
+import { escapeLike } from "../lib/search.js";
 
 export const variantDetailInclude = {
   specGroups: {
@@ -213,4 +222,91 @@ export function serializeSpecTable(table: VariantSpecTable) {
     note: table.note,
     sortIndex: table.sortIndex,
   };
+}
+
+// ------------------------------------------------------------------ product list (admin / sales / public)
+
+export interface ProductListFilters {
+  q?: string;
+  category?: string;
+  onSite?: boolean;
+  cursor?: SortIndexCursor;
+  limit: number;
+}
+
+export const productCardSelect = {
+  id: true,
+  slug: true,
+  name: true,
+  tagline: true,
+  summary: true,
+  image: true,
+  imageTone: true,
+  sortIndex: true,
+  category: { select: { slug: true, name: true, short: true } },
+} satisfies Prisma.ProductSelect;
+
+export const salesProductCardSelect = {
+  ...productCardSelect,
+  onSite: true,
+} satisfies Prisma.ProductSelect;
+
+export const adminProductCardSelect = {
+  ...salesProductCardSelect,
+  updatedAt: true,
+  _count: { select: { variants: true } },
+} satisfies Prisma.ProductSelect;
+
+export function decodeProductListCursor(raw: string): SortIndexCursor {
+  return decodeSortIndexCursor(raw);
+}
+
+export function productListWhere(filters: Omit<ProductListFilters, "limit">): Prisma.ProductWhereInput {
+  const and: Prisma.ProductWhereInput[] = [];
+  if (filters.q !== undefined) {
+    const needle = escapeLike(filters.q);
+    and.push({
+      OR: [
+        { name: { contains: needle } },
+        { tagline: { contains: needle } },
+        { slug: { contains: needle } },
+      ],
+    });
+  }
+  if (filters.cursor !== undefined) {
+    and.push(sortIndexKeysetAfter<Prisma.ProductWhereInput>(filters.cursor));
+  }
+  return {
+    ...(filters.onSite !== undefined ? { onSite: filters.onSite } : {}),
+    ...(filters.category !== undefined ? { category: { slug: filters.category } } : {}),
+    ...(and.length > 0 ? { AND: and } : {}),
+  };
+}
+
+async function listProductCardsWithSelect<S extends Prisma.ProductSelect>(
+  filters: ProductListFilters,
+  select: S,
+) {
+  const rows = await prisma.product.findMany({
+    where: productListWhere(filters),
+    orderBy: [{ sortIndex: "asc" }, { id: "asc" }],
+    take: filters.limit + 1,
+    select,
+  });
+  return paginate(rows, filters.limit, (last) => {
+    const row = last as unknown as { sortIndex: number; id: string };
+    return encodeSortIndexCursor({ s: row.sortIndex, i: row.id });
+  });
+}
+
+export async function listPublicProductCards(filters: ProductListFilters) {
+  return listProductCardsWithSelect(filters, productCardSelect);
+}
+
+export async function listSalesProductCards(filters: ProductListFilters) {
+  return listProductCardsWithSelect(filters, salesProductCardSelect);
+}
+
+export async function listAdminProductCards(filters: ProductListFilters) {
+  return listProductCardsWithSelect(filters, adminProductCardSelect);
 }

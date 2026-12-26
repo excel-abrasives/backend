@@ -2,20 +2,14 @@ import type { NextFunction, Request, Response } from "express";
 import { prisma } from "../db.js";
 import { forbidden, passwordChangeRequired, unauthenticated } from "../lib/errors.js";
 import { effectivePermissions, type Permission } from "../lib/permissions.js";
-import { hashToken } from "../lib/tokens.js";
-import { verifyAccessToken } from "../services/auth.js";
+import { loadLiveSession, verifyAccessToken } from "../services/auth.js";
 import type { AuthContext } from "../types.js";
 
 async function sessionAuth(req: Request): Promise<AuthContext | null> {
   const token = req.cookies?.ea_session;
   if (typeof token !== "string" || !token) return null;
-  const session = await prisma.session.findUnique({
-    where: { tokenHash: hashToken(token) },
-    include: { user: true },
-  });
-  if (!session || session.revokedAt || session.expiresAt <= new Date() || !session.user.isActive) {
-    return null;
-  }
+  const session = await loadLiveSession(token);
+  if (!session) return null;
   return {
     user: session.user,
     permissions: effectivePermissions(session.user),

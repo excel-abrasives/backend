@@ -9,9 +9,8 @@ import { createApp } from "../src/app.js";
 import { config } from "../src/config.js";
 import { prisma } from "../src/db.js";
 import { newId } from "../src/lib/ulid.js";
-import { hashPassword } from "../src/services/auth.js";
 import { resetDb } from "./db.js";
-import { withCookie, login } from "./helpers.ts";
+import { withCookie, login, createUserDirect } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:5173";
 const API = "/api/v1";
@@ -84,30 +83,6 @@ const PHOTO_KEYS = [
   "receivedAt",
   "fileUrl",
 ].sort();
-async function createUserDirect(input: {
-  email: string;
-  password: string;
-  role: "MANAGER" | "SALES_EXEC";
-  permissions?: string[];
-  name: string;
-}): Promise<{ id: string; name: string }> {
-  const id = newId();
-  await prisma.user.create({
-    data: {
-      id,
-      name: input.name,
-      email: input.email,
-      phone: null,
-      passwordHash: await hashPassword(input.password),
-      role: input.role,
-      permissions: input.permissions ?? [],
-      isActive: true,
-      mustChangePassword: false,
-    },
-  });
-  return { id, name: input.name };
-}
-
 async function createCustomerDirect(
   createdBy: string,
   name?: string,

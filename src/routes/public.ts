@@ -5,9 +5,8 @@ import { config } from "../config.js";
 import { prisma } from "../db.js";
 import { conflict, notFound, validationError } from "../lib/errors.js";
 import { todayIstDate } from "../lib/dates.js";
-import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
 import { formatMoney } from "../lib/money.js";
-import { escapeLike } from "../lib/search.js";
+import { parseLimit } from "../lib/pagination.js";
 import { param } from "../lib/http.js";
 import { hashToken } from "../lib/tokens.js";
 import { newId } from "../lib/ulid.js";
@@ -17,6 +16,8 @@ import { passThrough } from "../middleware/upload.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
 import { audit } from "../services/audit.js";
 import {
+  decodeProductListCursor,
+  listPublicProductCards,
   productDetailInclude,
   serializeProductCard,
   serializeProductDetail,
@@ -56,25 +57,6 @@ const productsQuerySchema = z
     limit: z.string().optional(),
   })
   .strict();
-
-interface ProductCursor {
-  s: number;
-  i: string;
-}
-
-function decodeProductCursor(raw: string): ProductCursor {
-  return decodeCursor(raw, (record) => {
-    if (
-      typeof record.s === "number" &&
-      Number.isInteger(record.s) &&
-      typeof record.i === "string" &&
-      record.i.length > 0
-    ) {
-      return { s: record.s, i: record.i };
-    }
-    return null;
-  });
-}
 
 const redirectsQuerySchema = z
   .object({
@@ -272,57 +254,16 @@ export function createPublicRouter(
 
       const limit = parseLimit(parsed.limit);
       const cursor =
-        parsed.cursor !== undefined ? decodeProductCursor(parsed.cursor) : undefined;
+        parsed.cursor !== undefined ? decodeProductListCursor(parsed.cursor) : undefined;
 
-      const and: Prisma.ProductWhereInput[] = [];
-      if (q !== undefined) {
-        const needle = escapeLike(q);
-        and.push({
-          OR: [
-            { name: { contains: needle } },
-            { tagline: { contains: needle } },
-            { slug: { contains: needle } },
-          ],
-        });
-      }
-      if (cursor !== undefined) {
-        and.push({
-          OR: [
-            { sortIndex: { gt: cursor.s } },
-            { sortIndex: cursor.s, id: { gt: cursor.i } },
-          ],
-        });
-      }
-
-      const where: Prisma.ProductWhereInput = {
+      const { pageRows, nextCursor } = await listPublicProductCards({
+        q,
+        category,
         onSite: true,
-        ...(category !== undefined ? { category: { slug: category } } : {}),
-        ...(and.length > 0 ? { AND: and } : {}),
-      };
-
-      const rows = await prisma.product.findMany({
-        where,
-        orderBy: [{ sortIndex: "asc" }, { id: "asc" }],
-        take: limit + 1,
-        select: {
-          id: true,
-          slug: true,
-          name: true,
-          tagline: true,
-          summary: true,
-          image: true,
-          imageTone: true,
-          sortIndex: true,
-          category: { select: { slug: true, name: true, short: true } },
-        },
+        cursor,
+        limit,
       });
-
-      const hasMore = rows.length > limit;
-      const pageRows = hasMore ? rows.slice(0, limit) : rows;
       const items = pageRows.map(serializeProductCard);
-      const last = items[items.length - 1];
-      const nextCursor =
-        hasMore && last ? encodeCursor({ s: last.sortIndex, i: last.id }) : null;
 
       res.status(200).json({ items, nextCursor });
     } catch (err) {

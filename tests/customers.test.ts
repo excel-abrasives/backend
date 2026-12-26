@@ -5,9 +5,11 @@ import { Prisma } from "@prisma/client";
 import { createApp } from "../src/app.js";
 import { prisma } from "../src/db.js";
 import { newId } from "../src/lib/ulid.js";
-import { hashPassword } from "../src/services/auth.js";
 import { resetDb } from "./db.js";
-import { withCookie, login } from "./helpers.ts";
+import { withCookie, login, createUserDirect } from "./helpers.ts";
+
+const createUserId = async (input: Parameters<typeof createUserDirect>[0]): Promise<string> =>
+  (await createUserDirect(input)).id;
 
 const ORIGIN = "http://localhost:5173";
 const ADMIN_EMAIL = "customers-admin@test.local";
@@ -27,30 +29,6 @@ let adminCookie: string;
 let exec1Cookie: string;
 let exec2Cookie: string;
 let managerCookie: string;
-async function createUserDirect(input: {
-  email: string;
-  password: string;
-  role: "ADMIN" | "MANAGER" | "SALES_EXEC";
-  permissions?: string[];
-  isActive?: boolean;
-}): Promise<string> {
-  const id = newId();
-  await prisma.user.create({
-    data: {
-      id,
-      name: `User ${input.email}`,
-      email: input.email,
-      phone: null,
-      passwordHash: await hashPassword(input.password),
-      role: input.role,
-      permissions: input.permissions ?? [],
-      isActive: input.isActive ?? true,
-      mustChangePassword: false,
-    },
-  });
-  return id;
-}
-
 function customerBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     name: "Acme Tools",
@@ -81,24 +59,24 @@ beforeAll(async () => {
   app = createApp({ rateLimits: "off" });
   await resetDb();
 
-  adminId = await createUserDirect({
+  adminId = await createUserId({
     email: ADMIN_EMAIL,
     password: ADMIN_PASSWORD,
     role: "ADMIN",
   });
-  exec1Id = await createUserDirect({
+  exec1Id = await createUserId({
     email: EXEC1_EMAIL,
     password: EXEC1_PASSWORD,
     role: "SALES_EXEC",
     permissions: ["sales.work"],
   });
-  exec2Id = await createUserDirect({
+  exec2Id = await createUserId({
     email: EXEC2_EMAIL,
     password: EXEC2_PASSWORD,
     role: "SALES_EXEC",
     permissions: ["sales.work"],
   });
-  await createUserDirect({
+  await createUserId({
     email: MANAGER_EMAIL,
     password: MANAGER_PASSWORD,
     role: "MANAGER",
@@ -1345,7 +1323,7 @@ describe("D-50 customer ownership binding", () => {
   });
 
   it("validates ownerId as an active SALES_EXEC on create and patch", async () => {
-    const inactiveExecId = await createUserDirect({
+    const inactiveExecId = await createUserId({
       email: "customers-inactive-exec@test.local",
       password: "CustomersInactivePass123!",
       role: "SALES_EXEC",
@@ -1381,7 +1359,7 @@ describe("D-50 customer ownership binding", () => {
   });
 
   it("lists assignable active sales executives for customers.assign holders only", async () => {
-    const inactiveExecId = await createUserDirect({
+    const inactiveExecId = await createUserId({
       email: "customers-assign-inactive@test.local",
       password: "CustomersAssignInactive123!",
       role: "SALES_EXEC",

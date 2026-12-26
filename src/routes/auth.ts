@@ -3,14 +3,13 @@ import { z } from "zod";
 import { config } from "../config.js";
 import { unauthenticated, validationError } from "../lib/errors.js";
 import { effectivePermissions } from "../lib/permissions.js";
-import { hashToken } from "../lib/tokens.js";
 import { authenticate } from "../middleware/auth.js";
 import type { AppLimiters } from "../middleware/rateLimit.js";
 import { passThrough } from "../middleware/upload.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
-import { prisma } from "../db.js";
 import {
   changePassword,
+  loadLiveSession,
   loginApp,
   loginPortal,
   refreshAppTokens,
@@ -148,13 +147,8 @@ export function createAuthRouter(limiters: AppLimiters | null): Router {
     try {
       const token = req.cookies?.[COOKIE_NAME];
       if (typeof token !== "string" || !token) throw unauthenticated();
-      const session = await prisma.session.findUnique({
-        where: { tokenHash: hashToken(token) },
-        include: { user: true },
-      });
-      if (!session || session.revokedAt || session.expiresAt <= new Date() || !session.user.isActive) {
-        throw unauthenticated();
-      }
+      const session = await loadLiveSession(token);
+      if (!session) throw unauthenticated();
       res.status(200).json({
         user: serializeUser(session.user),
         permissions: effectivePermissions(session.user),

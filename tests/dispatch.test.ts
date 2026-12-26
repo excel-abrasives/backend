@@ -5,9 +5,8 @@ import { Prisma } from "@prisma/client";
 import { createApp } from "../src/app.js";
 import { prisma } from "../src/db.js";
 import { newId } from "../src/lib/ulid.js";
-import { hashPassword } from "../src/services/auth.js";
 import { resetDb } from "./db.js";
-import { withCookie, login } from "./helpers.ts";
+import { withCookie, login, createUserDirect } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:5173";
 const API = "/api/v1";
@@ -43,31 +42,6 @@ let exec1Cookie: string;
 let exec2Cookie: string;
 
 let piSeq = 0;
-async function createUserDirect(input: {
-  email: string;
-  password: string;
-  role: "ADMIN" | "MANAGER" | "SALES_EXEC" | "DISPATCH";
-  permissions?: string[];
-  name: string;
-  isActive?: boolean;
-}): Promise<{ id: string; name: string }> {
-  const id = newId();
-  await prisma.user.create({
-    data: {
-      id,
-      name: input.name,
-      email: input.email,
-      phone: null,
-      passwordHash: await hashPassword(input.password),
-      role: input.role,
-      permissions: input.permissions ?? [],
-      isActive: input.isActive ?? true,
-      mustChangePassword: false,
-    },
-  });
-  return { id, name: input.name };
-}
-
 async function createCustomerDirect(createdBy: string, name?: string): Promise<string> {
   const id = newId();
   await prisma.customer.create({

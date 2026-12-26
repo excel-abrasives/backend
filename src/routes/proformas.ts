@@ -4,7 +4,14 @@ import { z } from "zod";
 import { Prisma, type Customer, type DispatchRule } from "@prisma/client";
 import { config } from "../config.js";
 import { prisma } from "../db.js";
-import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
+import {
+  dateIdKeysetBefore,
+  decodeDateIdCursor,
+  encodeDateIdCursor,
+  paginate,
+  parseLimit,
+  type DateIdCursor,
+} from "../lib/pagination.js";
 import { DAY_MS, parseDateOnly } from "../lib/dates.js";
 import { businessRule, conflict, forbidden, notFound, validationError } from "../lib/errors.js";
 import { param } from "../lib/http.js";
@@ -203,34 +210,7 @@ async function loadDetail(
   return row;
 }
 
-function resolveCreateRule(
-  body: { dispatchRule?: DispatchRule; requiredAdvancePct?: Prisma.Decimal | null },
-  customer: Customer,
-): { dispatchRule: DispatchRule; requiredAdvancePct: Prisma.Decimal | null } {
-  const rule = body.dispatchRule ?? customer.dispatchRule;
-  if (rule === "ADVANCE") {
-    const pct = body.requiredAdvancePct ?? customer.advancePctDefault ?? null;
-    if (pct === null) {
-      throw validationError("Validation failed", {
-        requiredAdvancePct: "Required for ADVANCE rule",
-      });
-    }
-    if (pct.lte(0) || pct.gt(100)) {
-      throw validationError("Validation failed", {
-        requiredAdvancePct: "Must be greater than 0 and at most 100",
-      });
-    }
-    return { dispatchRule: rule, requiredAdvancePct: pct };
-  }
-  if (body.requiredAdvancePct !== undefined && body.requiredAdvancePct !== null) {
-    throw validationError("Validation failed", {
-      requiredAdvancePct: "Only allowed when dispatchRule is ADVANCE",
-    });
-  }
-  return { dispatchRule: rule, requiredAdvancePct: null };
-}
-
-function resolveRuleUpdate(
+function resolveRule(
   body: { dispatchRule?: DispatchRule; requiredAdvancePct?: Prisma.Decimal | null },
   current: { dispatchRule: DispatchRule; requiredAdvancePct: Prisma.Decimal | null },
 ): { dispatchRule: DispatchRule; requiredAdvancePct: Prisma.Decimal | null } {
@@ -278,18 +258,8 @@ function parseCancelBody(req: Request): { reason?: string | null } {
   return parseOrThrow(cancelSchema, raw);
 }
 
-function decodeProformaCursor(raw: string): { c: Date; i: string } {
-  return decodeCursor(raw, (record) => {
-    if (
-      typeof record.c === "string" &&
-      typeof record.i === "string" &&
-      record.i.length > 0
-    ) {
-      const date = new Date(record.c);
-      if (!Number.isNaN(date.getTime())) return { c: date, i: record.i };
-    }
-    return null;
-  });
+function decodeProformaCursor(raw: string): DateIdCursor {
+  return decodeDateIdCursor(raw);
 }
 
 function itemCreateRows(items: ComputedItem[]) {
@@ -348,12 +318,7 @@ export function createProformasRouter(): Router {
         and.push({ createdAt: { lt: nextDay } });
       }
       if (cursor !== undefined) {
-        and.push({
-          OR: [
-            { createdAt: { lt: cursor.c } },
-            { createdAt: cursor.c, id: { lt: cursor.i } },
-          ],
-        });
+        and.push(dateIdKeysetBefore<Prisma.ProformaWhereInput>("createdAt", cursor));
       }
 
       const rows = await prisma.proforma.findMany({
@@ -363,13 +328,9 @@ export function createProformasRouter(): Router {
         take: limit + 1,
       });
 
-      const hasMore = rows.length > limit;
-      const pageRows = hasMore ? rows.slice(0, limit) : rows;
-      const last = pageRows[pageRows.length - 1];
-      const nextCursor =
-        hasMore && last
-          ? encodeCursor({ c: last.createdAt.toISOString(), i: last.id })
-          : null;
+      const { pageRows, nextCursor } = paginate(rows, limit, (last) =>
+        encodeDateIdCursor({ c: last.createdAt, i: last.id }),
+      );
 
       res.status(200).json({
         items: pageRows.map(serializeProformaListItem),
@@ -397,7 +358,10 @@ export function createProformasRouter(): Router {
         statusCode: 201,
         create: async (tx) => {
           const customer = await findScopedCustomer(tx, req, body.customerId);
-          const rule = resolveCreateRule(body, customer);
+          const rule = resolveRule(
+            { dispatchRule: body.dispatchRule, requiredAdvancePct: body.requiredAdvancePct ?? undefined },
+            { dispatchRule: customer.dispatchRule, requiredAdvancePct: customer.advancePctDefault ?? null },
+          );
           const items = await resolveItems(tx, toItemInputs(body.items));
           const totals = computeTotals(items);
           const id = newId();
@@ -674,7 +638,7 @@ export function createProformasRouter(): Router {
         let dispatchRule = target.dispatchRule;
         let requiredAdvancePct = target.requiredAdvancePct;
         if (body.dispatchRule !== undefined || body.requiredAdvancePct !== undefined) {
-          const resolved = resolveRuleUpdate(body, target);
+          const resolved = resolveRule(body, target);
           dispatchRule = resolved.dispatchRule;
           requiredAdvancePct = resolved.requiredAdvancePct;
         }
@@ -1007,7 +971,7 @@ export function createProformasRouter(): Router {
         }
 
         if (body.dispatchRule !== undefined || body.requiredAdvancePct !== undefined) {
-          const resolved = resolveRuleUpdate(body, target);
+          const resolved = resolveRule(body, target);
           if (resolved.dispatchRule !== target.dispatchRule) {
             data.dispatchRule = resolved.dispatchRule;
             fields.push("dispatchRule");

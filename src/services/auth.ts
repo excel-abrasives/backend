@@ -139,6 +139,18 @@ export async function loginPortal(input: {
   return { token, user: serializeUser(updated), permissions };
 }
 
+/** Load a live portal session + user for a raw cookie token (null when invalid/expired/revoked). */
+export async function loadLiveSession(token: string) {
+  const session = await prisma.session.findUnique({
+    where: { tokenHash: hashToken(token) },
+    include: { user: true },
+  });
+  if (!session || session.revokedAt || session.expiresAt <= new Date() || !session.user.isActive) {
+    return null;
+  }
+  return session;
+}
+
 export async function revokeSessionByToken(token: string): Promise<void> {
   await prisma.session.updateMany({
     where: { tokenHash: hashToken(token), revokedAt: null },

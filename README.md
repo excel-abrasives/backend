@@ -2,7 +2,7 @@
 
 Express 5 + TypeScript + Prisma + MySQL 8. The **single API and data owner** for the whole product: every table lives here, every rule (PI numbering, totals, payments/approvals, dispatch gate, ledger, visits, audit) is enforced here.
 
-**Status:** **M0–M4 complete** — full API implemented and hardened: public-site API (`/api/v1/public/*`, enquiry intake, `/public/pay/<token>` + PI data for client-rendered PDFs), admin API (catalogue, uploads + `/media/<key>`, enquiries, settings, users), sales API (customers, proformas draft/issue/revise/cancel, shares, payments approve/reject, dispatch gate, ledger, visits + photos, notifications/FCM, dashboard, audit-log, CSV exports, cron), SPA static serving + `/pay/<token>`, and M4 production hardening (security review fixes, smoke scripts, backup/restore, audit gate in CI). Tests: 36 files / 416 tests. Next: Android app (separate repo), then Hostinger deploy + live smoke.
+**Status:** **M0–M4 complete** — full API implemented and hardened: public-site API (`/api/v1/public/*`, enquiry intake, `/public/pay/<token>` + PI data for client-rendered PDFs), admin API (catalogue, uploads + `/media/<key>`, enquiries, settings, users), sales API (customers, proformas draft/issue/revise/cancel, shares, payments approve/reject, dispatch gate, ledger, visits + photos, notifications/FCM, dashboard, audit-log, CSV exports, cron), SPA static serving + `/pay/<token>`, and M4 production hardening (security review fixes, smoke scripts, backup/restore, audit gate in CI). Tests: 37 files / 421 tests. Next: Android app (separate repo), then Hostinger deploy + live smoke.
 
 ## Scope in one line
 

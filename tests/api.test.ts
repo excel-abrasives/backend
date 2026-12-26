@@ -162,6 +162,27 @@ describe("portal auth", () => {
     const meAfter = await request(app).get("/api/v1/auth/me").set("Cookie", cookie);
     expect(meAfter.status).toBe(401);
   });
+
+  it("expired session cookie is rejected with 401 on /me and authenticated routes", async () => {
+    const login = await portalLogin();
+    const cookie = extractCookie(login, "ea_session")!;
+    await prisma.session.updateMany({
+      where: { userId: adminId, revokedAt: null },
+      data: { expiresAt: new Date(Date.now() - 1000) },
+    });
+
+    const me = await request(app).get("/api/v1/auth/me").set("Cookie", cookie);
+    expect(me.status).toBe(401);
+    expect(me.body.error.code).toBe("UNAUTHENTICATED");
+
+    const protectedRoute = await request(app)
+      .get("/api/v1/customers")
+      .set("Cookie", cookie)
+      .set("X-Requested-With", "fetch")
+      .set("Origin", ORIGIN);
+    expect(protectedRoute.status).toBe(401);
+    expect(protectedRoute.body.error.code).toBe("UNAUTHENTICATED");
+  });
 });
 
 describe("android app auth", () => {

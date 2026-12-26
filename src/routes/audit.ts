@@ -2,7 +2,14 @@ import { Router, type Request } from "express";
 import { z } from "zod";
 import type { AuditLog, Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
-import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
+import {
+  dateIdKeysetBefore,
+  decodeDateIdCursor,
+  encodeDateIdCursor,
+  paginate,
+  parseLimit,
+  type DateIdCursor,
+} from "../lib/pagination.js";
 import { DAY_MS, isValidDateOnly, parseUtcDay } from "../lib/dates.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import { parseOrThrow } from "../middleware/validate.js";
@@ -28,19 +35,8 @@ const listQuerySchema = z
   })
   .strict();
 
-interface AuditCursor {
-  c: Date;
-  i: string;
-}
-
-function decodeAuditCursor(raw: string): AuditCursor {
-  return decodeCursor(raw, (record) => {
-    if (typeof record.c === "string" && typeof record.i === "string" && record.i.length > 0) {
-      const date = new Date(record.c);
-      if (!Number.isNaN(date.getTime())) return { c: date, i: record.i };
-    }
-    return null;
-  });
+function decodeAuditCursor(raw: string): DateIdCursor {
+  return decodeDateIdCursor(raw);
 }
 
 function serializeAuditRow(row: AuditLog) {
@@ -84,12 +80,7 @@ export function createAuditLogRouter(): Router {
         and.push({ createdAt: range });
       }
       if (cursor !== undefined) {
-        and.push({
-          OR: [
-            { createdAt: { lt: cursor.c } },
-            { createdAt: cursor.c, id: { lt: cursor.i } },
-          ],
-        });
+        and.push(dateIdKeysetBefore<Prisma.AuditLogWhereInput>("createdAt", cursor));
       }
 
       const rows = await prisma.auditLog.findMany({
@@ -98,13 +89,9 @@ export function createAuditLogRouter(): Router {
         take: limit + 1,
       });
 
-      const hasMore = rows.length > limit;
-      const pageRows = hasMore ? rows.slice(0, limit) : rows;
-      const last = pageRows[pageRows.length - 1];
-      const nextCursor =
-        hasMore && last
-          ? encodeCursor({ c: last.createdAt.toISOString(), i: last.id })
-          : null;
+      const { pageRows, nextCursor } = paginate(rows, limit, (last) =>
+        encodeDateIdCursor({ c: last.createdAt, i: last.id }),
+      );
 
       res.status(200).json({
         items: pageRows.map(serializeAuditRow),

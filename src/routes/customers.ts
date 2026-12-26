@@ -4,7 +4,14 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 import { forbidden, notFound, validationError } from "../lib/errors.js";
 import { param } from "../lib/http.js";
-import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
+import {
+  dateIdKeysetBefore,
+  decodeDateIdCursor,
+  encodeDateIdCursor,
+  paginate,
+  parseLimit,
+  type DateIdCursor,
+} from "../lib/pagination.js";
 import { newId } from "../lib/ulid.js";
 import { isValidMobile, normalizeMobile } from "../lib/mobile.js";
 import { escapeLike } from "../lib/search.js";
@@ -259,19 +266,8 @@ const listQuerySchema = z
   })
   .strict();
 
-interface CustomerCursor {
-  c: Date;
-  i: string;
-}
-
-function decodeCustomerCursor(raw: string): CustomerCursor {
-  return decodeCursor(raw, (record) => {
-    if (typeof record.c === "string" && typeof record.i === "string" && record.i.length > 0) {
-      const date = new Date(record.c);
-      if (!Number.isNaN(date.getTime())) return { c: date, i: record.i };
-    }
-    return null;
-  });
+function decodeCustomerCursor(raw: string): DateIdCursor {
+  return decodeDateIdCursor(raw);
 }
 
 const MUTABLE_FIELDS = [
@@ -348,12 +344,7 @@ export function createCustomersRouter(): Router {
         and.push({ ownerId: query.ownerId });
       }
       if (cursor !== undefined) {
-        and.push({
-          OR: [
-            { createdAt: { lt: cursor.c } },
-            { createdAt: cursor.c, id: { lt: cursor.i } },
-          ],
-        });
+        and.push(dateIdKeysetBefore<Prisma.CustomerWhereInput>("createdAt", cursor));
       }
 
       const rows = await prisma.customer.findMany({
@@ -363,13 +354,9 @@ export function createCustomersRouter(): Router {
         take: limit + 1,
       });
 
-      const hasMore = rows.length > limit;
-      const pageRows = hasMore ? rows.slice(0, limit) : rows;
-      const last = pageRows[pageRows.length - 1];
-      const nextCursor =
-        hasMore && last
-          ? encodeCursor({ c: last.createdAt.toISOString(), i: last.id })
-          : null;
+      const { pageRows, nextCursor } = paginate(rows, limit, (last) =>
+        encodeDateIdCursor({ c: last.createdAt, i: last.id }),
+      );
 
       res.status(200).json({
         items: pageRows.map(serializeCustomerListItem),

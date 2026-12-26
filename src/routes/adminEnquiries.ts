@@ -4,7 +4,13 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 import { notFound } from "../lib/errors.js";
 import { param } from "../lib/http.js";
-import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
+import {
+  dateIdKeysetBefore,
+  decodeDateIdCursor,
+  encodeDateIdCursor,
+  paginate,
+  parseLimit,
+} from "../lib/pagination.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
 import { audit, auditActor } from "../services/audit.js";
@@ -25,25 +31,9 @@ const patchSchema = z
   })
   .strict();
 
-interface EnquiryCursor {
-  t: string;
-  i: string;
-}
-
 function decodeEnquiryCursor(raw: string): { t: Date; i: string } {
-  const cursor = decodeCursor(raw, (record): EnquiryCursor | null => {
-    if (
-      typeof record.t === "string" &&
-      record.t.length > 0 &&
-      typeof record.i === "string" &&
-      record.i.length > 0 &&
-      !Number.isNaN(Date.parse(record.t))
-    ) {
-      return { t: record.t, i: record.i };
-    }
-    return null;
-  });
-  return { t: new Date(cursor.t), i: cursor.i };
+  const cursor = decodeDateIdCursor(raw, "t");
+  return { t: cursor.c, i: cursor.i };
 }
 
 const enquiryInclude = {
@@ -83,12 +73,10 @@ export function createAdminEnquiriesRouter(): Router {
       const where: Prisma.EnquiryWhereInput = {
         ...(query.status !== undefined ? { status: query.status } : {}),
         ...(cursor !== undefined
-          ? {
-              OR: [
-                { createdAt: { lt: cursor.t } },
-                { createdAt: cursor.t, id: { lt: cursor.i } },
-              ],
-            }
+          ? dateIdKeysetBefore<Prisma.EnquiryWhereInput>("createdAt", {
+              c: cursor.t,
+              i: cursor.i,
+            })
           : {}),
       };
 
@@ -99,14 +87,10 @@ export function createAdminEnquiriesRouter(): Router {
         include: enquiryInclude,
       });
 
-      const hasMore = rows.length > limit;
-      const pageRows = hasMore ? rows.slice(0, limit) : rows;
+      const { pageRows, nextCursor } = paginate(rows, limit, (last) =>
+        encodeDateIdCursor({ c: last.createdAt, i: last.id }, "t"),
+      );
       const items = pageRows.map(serializeEnquiry);
-      const last = pageRows[pageRows.length - 1];
-      const nextCursor =
-        hasMore && last
-          ? encodeCursor({ t: last.createdAt.toISOString(), i: last.id })
-          : null;
 
       res.status(200).json({ items, nextCursor });
     } catch (err) {
