@@ -682,7 +682,11 @@ export function createPublicRouter(
           customer: {
             select: {
               name: true,
-              contactPerson: true,
+              contacts: {
+                orderBy: [{ sortIndex: "asc" }, { id: "asc" }],
+                take: 1,
+                select: { name: true },
+              },
               mobile: true,
               email: true,
               billingAddress: true,
@@ -714,7 +718,7 @@ export function createPublicRouter(
         status: proforma.status,
         customer: {
           name: proforma.customer.name,
-          contactPerson: proforma.customer.contactPerson,
+          contactPerson: proforma.customer.contacts[0]?.name ?? null,
           mobile: proforma.customer.mobile,
           email: proforma.customer.email,
           billingAddress: proforma.customer.billingAddress,

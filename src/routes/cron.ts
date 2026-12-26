@@ -10,7 +10,7 @@ import type { AppLimiters } from "../middleware/rateLimit.js";
 import { audit } from "../services/audit.js";
 import { sendDigestEmail, type DigestCounts } from "../services/email.js";
 import { createNotifications } from "../services/notifications.js";
-import { computePaid } from "../services/proformas.js";
+import { computeDispatchState, computePaid } from "../services/proformas.js";
 import { deleteFile, listFiles } from "../services/storage.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -107,12 +107,18 @@ async function clubCounts(now: Date): Promise<DigestCounts> {
       prisma.proforma.count({ where: { createdAt: { gte: start, lt: end } } }),
       prisma.payment.count({ where: { status: "CLAIMED" } }),
       prisma.proforma.findMany({
-        where: { status: "ISSUED", dispatch: { is: null } },
+        where: { status: "ISSUED" },
         select: {
           total: true,
           dispatchRule: true,
           requiredAdvancePct: true,
           payments: { select: { amount: true, status: true } },
+          items: { select: { id: true, qty: true } },
+          dispatches: {
+            select: {
+              items: { select: { proformaItemId: true, qty: true } },
+            },
+          },
         },
       }),
       prisma.visit.count({ where: { checkedInAt: { gte: start, lt: end } } }),
@@ -121,7 +127,9 @@ async function clubCounts(now: Date): Promise<DigestCounts> {
     ]);
 
   const dispatchQueue = dispatchRows.filter(
-    (row) => computePaid(row, row.payments).gateMet,
+    (row) =>
+      computeDispatchState(row.items, row.dispatches) !== "FULL" &&
+      computePaid(row, row.payments).gateMet,
   ).length;
 
   return {

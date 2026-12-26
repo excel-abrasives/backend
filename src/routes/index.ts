@@ -16,6 +16,7 @@ import { createPaymentsRouter } from "./payments.js";
 import { createPublicRouter, type PublicRouterOptions } from "./public.js";
 import { createProformasRouter } from "./proformas.js";
 import { createSettingsRouter } from "./settings.js";
+import { createTransportersRouter } from "./transporters.js";
 import { createUsersRouter } from "./users.js";
 import { createVisitsRouter } from "./visits.js";
 import type { AppLimiters } from "../middleware/rateLimit.js";
@@ -39,6 +40,7 @@ export function createApiRouter(
   router.use("/notifications", createNotificationsRouter());
   router.use("/devices", createDevicesRouter());
   router.use("/settings", createSettingsRouter());
+  router.use("/transporters", createTransportersRouter());
   router.use("/users", createUsersRouter());
   router.use("/dashboard", createDashboardRouter());
   router.use("/audit-log", createAuditLogRouter());

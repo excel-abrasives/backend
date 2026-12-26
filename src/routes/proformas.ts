@@ -24,8 +24,11 @@ import { allocatePiNo } from "../services/numbering.js";
 import { createNotifications } from "../services/notifications.js";
 import {
   buildRevisionSnapshot,
+  computeDispatchedQuantities,
+  computeDispatchState,
   computePaid,
   computeTotals,
+  formatQty,
   itemsDiffer,
   proformaDetailInclude,
   proformaListInclude,
@@ -139,12 +142,27 @@ const shareSchema = z
 
 const isoDatetime = z.iso.datetime({ offset: true }).transform((value) => new Date(value));
 
+const rawDispatchItemSchema = z
+  .object({
+    proformaItemId: z.string().trim().min(1),
+    qty: z.union([z.string(), z.number()]),
+  })
+  .strict();
+
 const dispatchSchema = z
   .object({
     dispatchedAt: isoDatetime,
     dispatchRef: z.string().trim().min(1).max(120),
+    transporterId: z.preprocess(
+      emptyToNull,
+      z.string().trim().min(1).nullable().optional(),
+    ),
     transport: optionalNullableText(120),
     notes: optionalNullableText(4000),
+    items: z.preprocess(
+      (value) => (value === undefined ? [] : value),
+      z.array(rawDispatchItemSchema).min(1, "Select at least one item").max(200),
+    ),
   })
   .strict();
 
@@ -695,7 +713,7 @@ export function createProformasRouter(): Router {
         if (target.status !== "ISSUED") {
           throw conflict("Only issued proformas can be revised");
         }
-        if (target.dispatch !== null) {
+        if (target.dispatches.length > 0) {
           throw conflict("Dispatched proformas cannot be revised");
         }
 
@@ -789,7 +807,7 @@ export function createProformasRouter(): Router {
         if (target.status !== "ISSUED") {
           throw conflict("Only issued proformas can be cancelled");
         }
-        if (target.dispatch !== null) {
+        if (target.dispatches.length > 0) {
           throw conflict("Dispatched proformas cannot be cancelled");
         }
         if (target.payments.some((payment) => payment.status === "APPROVED")) {
@@ -844,8 +862,85 @@ export function createProformasRouter(): Router {
           if (target.status !== "ISSUED") {
             throw conflict("Only issued proformas can be dispatched");
           }
-          if (target.dispatch !== null) {
+          if (computeDispatchState(target.items, target.dispatches) === "FULL") {
             throw conflict("Proforma has already been dispatched");
+          }
+
+          if (
+            body.transporterId !== undefined &&
+            body.transporterId !== null &&
+            body.transport !== undefined &&
+            body.transport !== null
+          ) {
+            throw validationError("Validation failed", {
+              transporterId: "Send transporterId or transport, not both",
+            });
+          }
+
+          let transporterId: string | null = null;
+          let transportSnapshot: string | null = body.transport ?? null;
+          if (body.transporterId !== undefined && body.transporterId !== null) {
+            const transporter = await tx.transporter.findFirst({
+              where: { id: body.transporterId, isActive: true },
+              select: { id: true, name: true },
+            });
+            if (!transporter) {
+              throw validationError("Validation failed", {
+                transporterId: "Unknown or inactive transporter",
+              });
+            }
+            transporterId = transporter.id;
+            transportSnapshot = transporter.name;
+          }
+
+          const dispatchedByItem = computeDispatchedQuantities(target.dispatches);
+          const lines = new Map(
+            target.items.map((item) => [
+              item.id,
+              {
+                item,
+                remaining: new Prisma.Decimal(item.qty).minus(
+                  dispatchedByItem.get(item.id) ?? new Prisma.Decimal(0),
+                ),
+              },
+            ]),
+          );
+          const seenIds = new Set<string>();
+          const dispatchItems: Array<{ proformaItemId: string; qty: Prisma.Decimal }> = [];
+          for (const entry of body.items) {
+            const decimalResult = validateDecimalInput(entry.qty, {
+              scale: 3,
+              max: "999999999.999",
+            });
+            if (!decimalResult.ok) {
+              throw validationError("Validation failed", { items: decimalResult.message });
+            }
+            if (seenIds.has(entry.proformaItemId)) {
+              throw validationError("Validation failed", {
+                items: "Duplicate item in dispatch",
+              });
+            }
+            seenIds.add(entry.proformaItemId);
+            const line = lines.get(entry.proformaItemId);
+            if (!line) {
+              throw validationError("Validation failed", {
+                items: "Item does not belong to this proforma",
+              });
+            }
+            if (decimalResult.value.lte(0)) {
+              throw validationError("Validation failed", {
+                items: "Quantity must be greater than 0",
+              });
+            }
+            if (decimalResult.value.gt(line.remaining)) {
+              throw validationError("Validation failed", {
+                items: `Quantity exceeds remaining for ${line.item.itemName}`,
+              });
+            }
+            dispatchItems.push({
+              proformaItemId: entry.proformaItemId,
+              qty: decimalResult.value,
+            });
           }
 
           const paid = computePaid(target, target.payments);
@@ -855,17 +950,31 @@ export function createProformasRouter(): Router {
             });
           }
 
+          const dispatchId = newId();
           await tx.dispatchEntry.create({
             data: {
-              id: newId(),
+              id: dispatchId,
               proformaId: target.id,
               dispatchedAt: body.dispatchedAt,
               dispatchRef: body.dispatchRef,
-              transport: body.transport ?? null,
+              transporterId,
+              transport: transportSnapshot,
               notes: body.notes ?? null,
               markedBy: auth.user.id,
+              items: {
+                create: dispatchItems.map((item) => ({
+                  id: newId(),
+                  proformaItemId: item.proformaItemId,
+                  qty: item.qty,
+                })),
+              },
             },
           });
+
+          const nextState = computeDispatchState(target.items, [
+            ...target.dispatches,
+            { items: dispatchItems },
+          ]);
 
           await audit(
             {
@@ -875,8 +984,14 @@ export function createProformasRouter(): Router {
               entityId: target.id,
               meta: {
                 piNo: target.piNo,
+                dispatchId,
                 dispatchRef: body.dispatchRef,
                 dispatchedAt: body.dispatchedAt.toISOString(),
+                transport: transportSnapshot,
+                items: dispatchItems.map((item) => ({
+                  proformaItemId: item.proformaItemId,
+                  qty: formatQty(item.qty),
+                })),
               },
             },
             tx,
@@ -892,7 +1007,10 @@ export function createProformasRouter(): Router {
             {
               type: "pi.dispatched",
               title: "Proforma dispatched",
-              body: `${target.piNo ?? ""} dispatched — Ref: ${body.dispatchRef}`,
+              body:
+                nextState === "FULL"
+                  ? `${target.piNo ?? ""} dispatched — Ref: ${body.dispatchRef}`
+                  : `${target.piNo ?? ""} partially dispatched — Ref: ${body.dispatchRef}`,
               entityType: "proforma",
               entityId: target.id,
             },

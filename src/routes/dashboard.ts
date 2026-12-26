@@ -7,7 +7,7 @@ import {
   proformaScopeWhere,
   visitScopeWhere,
 } from "../lib/scope.js";
-import { computePaid } from "../services/proformas.js";
+import { computeDispatchState, computePaid } from "../services/proformas.js";
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -45,7 +45,6 @@ export function createDashboardRouter(): Router {
 
       const dispatchWhere: Prisma.ProformaWhereInput = {
         status: "ISSUED",
-        dispatch: { is: null },
         ...proformaScopeWhere(auth),
       };
 
@@ -65,6 +64,12 @@ export function createDashboardRouter(): Router {
               dispatchRule: true,
               requiredAdvancePct: true,
               payments: { select: { amount: true, status: true } },
+              items: { select: { id: true, qty: true } },
+              dispatches: {
+                select: {
+                  items: { select: { proformaItemId: true, qty: true } },
+                },
+              },
             },
           }),
           prisma.visit.count({ where: visitsWhere }),
@@ -77,7 +82,9 @@ export function createDashboardRouter(): Router {
         ]);
 
       const dispatchQueue = dispatchRows.filter(
-        (row) => computePaid(row, row.payments).gateMet,
+        (row) =>
+          computeDispatchState(row.items, row.dispatches) !== "FULL" &&
+          computePaid(row, row.payments).gateMet,
       ).length;
 
       res.status(200).json({

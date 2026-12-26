@@ -19,7 +19,14 @@ function checkMoneyLimit(
 }
 
 export const proformaDetailInclude = {
-  customer: true,
+  customer: {
+    include: {
+      contacts: {
+        orderBy: [{ sortIndex: "asc" as const }, { id: "asc" as const }],
+        select: { name: true },
+      },
+    },
+  },
   items: { orderBy: [{ sortIndex: "asc" as const }, { id: "asc" as const }] },
   creator: { select: { id: true, name: true } },
   payments: {
@@ -29,8 +36,24 @@ export const proformaDetailInclude = {
       approver: { select: { id: true, name: true } },
     },
   },
-  dispatch: {
-    include: { marker: { select: { id: true, name: true } } },
+  dispatches: {
+    orderBy: [
+      { dispatchedAt: "asc" as const },
+      { createdAt: "asc" as const },
+      { id: "asc" as const },
+    ],
+    include: {
+      marker: { select: { id: true, name: true } },
+      items: {
+        orderBy: [
+          { proformaItem: { sortIndex: "asc" as const } },
+          { id: "asc" as const },
+        ],
+        include: {
+          proformaItem: { select: { itemName: true, unit: true } },
+        },
+      },
+    },
   },
   shares: {
     orderBy: [{ createdAt: "asc" as const }, { id: "asc" as const }],
@@ -65,6 +88,27 @@ export interface PaidSummary {
   gateReason: string;
 }
 
+export type DispatchState = "NONE" | "PARTIAL" | "FULL";
+
+export interface DispatchItemResponse {
+  proformaItemId: string;
+  itemName: string;
+  unit: string;
+  qty: string;
+}
+
+export interface DispatchEntryResponse {
+  id: string;
+  dispatchedAt: string;
+  dispatchRef: string;
+  transporterId: string | null;
+  transport: string | null;
+  notes: string | null;
+  markedBy: { id: string; name: string };
+  createdAt: string;
+  items: DispatchItemResponse[];
+}
+
 export interface ProformaItemResponse {
   id: string;
   productId: string;
@@ -77,6 +121,8 @@ export interface ProformaItemResponse {
   taxPct: string;
   lineTotal: string;
   sortIndex: number;
+  dispatchedQty: string;
+  remainingQty: string;
 }
 
 export interface ProformaPaymentResponse {
@@ -137,10 +183,13 @@ export interface ProformaDetail {
   updatedAt: string;
   items: ProformaItemResponse[];
   paid: PaidSummary;
+  dispatchState: DispatchState;
+  dispatches: DispatchEntryResponse[];
   dispatch: {
     dispatchedAt: string;
     dispatchRef: string;
     transport: string | null;
+    transporterId: string | null;
     notes: string | null;
     markedBy: { id: string; name: string };
     createdAt: string;
@@ -228,19 +277,54 @@ export function computePaid(
   };
 }
 
-export function serializeProformaItem(item: {
-  id: string;
-  productId: string;
-  variantId: string | null;
-  itemName: string;
-  spec: unknown;
-  qty: Prisma.Decimal;
-  unit: string;
-  rate: Prisma.Decimal;
-  taxPct: Prisma.Decimal;
-  lineTotal: Prisma.Decimal;
-  sortIndex: number;
-}): ProformaItemResponse {
+export function computeDispatchedQuantities(
+  dispatches: Array<{
+    items: Array<{ proformaItemId: string; qty: Prisma.Decimal | string | number }>;
+  }>,
+): Map<string, Prisma.Decimal> {
+  const totals = new Map<string, Prisma.Decimal>();
+  for (const dispatch of dispatches) {
+    for (const item of dispatch.items) {
+      const current = totals.get(item.proformaItemId) ?? ZERO;
+      totals.set(item.proformaItemId, current.plus(new Prisma.Decimal(item.qty)));
+    }
+  }
+  return totals;
+}
+
+export function computeDispatchState(
+  items: Array<{ id: string; qty: Prisma.Decimal | string | number }>,
+  dispatches: Array<{
+    items: Array<{ proformaItemId: string; qty: Prisma.Decimal | string | number }>;
+  }>,
+): DispatchState {
+  if (dispatches.length === 0) return "NONE";
+  const dispatched = computeDispatchedQuantities(dispatches);
+  for (const item of items) {
+    const remaining = new Prisma.Decimal(item.qty).minus(dispatched.get(item.id) ?? ZERO);
+    if (remaining.gt(0)) return "PARTIAL";
+  }
+  return "FULL";
+}
+
+export function serializeProformaItem(
+  item: {
+    id: string;
+    productId: string;
+    variantId: string | null;
+    itemName: string;
+    spec: unknown;
+    qty: Prisma.Decimal;
+    unit: string;
+    rate: Prisma.Decimal;
+    taxPct: Prisma.Decimal;
+    lineTotal: Prisma.Decimal;
+    sortIndex: number;
+  },
+  dispatchedQty: Prisma.Decimal | string | number = ZERO,
+): ProformaItemResponse {
+  const dispatched = new Prisma.Decimal(dispatchedQty);
+  const remaining = new Prisma.Decimal(item.qty).minus(dispatched);
   return {
     id: item.id,
     productId: item.productId,
@@ -253,10 +337,30 @@ export function serializeProformaItem(item: {
     taxPct: formatMoney(item.taxPct),
     lineTotal: formatMoney(item.lineTotal),
     sortIndex: item.sortIndex,
+    dispatchedQty: formatQty(dispatched.gte(0) ? dispatched : ZERO),
+    remainingQty: formatQty(remaining.gte(0) ? remaining : ZERO),
   };
 }
 
 export function serializeProformaDetail(row: ProformaDetailRow): ProformaDetail {
+  const dispatchedByItem = computeDispatchedQuantities(row.dispatches);
+  const dispatches: DispatchEntryResponse[] = row.dispatches.map((dispatch) => ({
+    id: dispatch.id,
+    dispatchedAt: dispatch.dispatchedAt.toISOString(),
+    dispatchRef: dispatch.dispatchRef,
+    transporterId: dispatch.transporterId,
+    transport: dispatch.transport,
+    notes: dispatch.notes,
+    markedBy: { id: dispatch.marker.id, name: dispatch.marker.name },
+    createdAt: dispatch.createdAt.toISOString(),
+    items: dispatch.items.map((item) => ({
+      proformaItemId: item.proformaItemId,
+      itemName: item.proformaItem.itemName,
+      unit: item.proformaItem.unit,
+      qty: formatQty(item.qty),
+    })),
+  }));
+  const latest = row.dispatches[row.dispatches.length - 1];
   return {
     id: row.id,
     piNo: row.piNo,
@@ -266,7 +370,7 @@ export function serializeProformaDetail(row: ProformaDetailRow): ProformaDetail 
     customer: {
       id: row.customer.id,
       name: row.customer.name,
-      contactPerson: row.customer.contactPerson,
+      contactPerson: row.customer.contacts[0]?.name ?? null,
       mobile: row.customer.mobile,
       email: row.customer.email,
       billingAddress: row.customer.billingAddress,
@@ -289,21 +393,26 @@ export function serializeProformaDetail(row: ProformaDetailRow): ProformaDetail 
     cancelReason: row.cancelReason,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
-    items: row.items.map(serializeProformaItem),
+    items: row.items.map((item) =>
+      serializeProformaItem(item, dispatchedByItem.get(item.id) ?? ZERO),
+    ),
     paid: computePaid(row, row.payments),
+    dispatchState: computeDispatchState(row.items, row.dispatches),
+    dispatches,
     dispatch:
-      row.dispatch === null
+      latest === undefined
         ? null
         : {
-            dispatchedAt: row.dispatch.dispatchedAt.toISOString(),
-            dispatchRef: row.dispatch.dispatchRef,
-            transport: row.dispatch.transport,
-            notes: row.dispatch.notes,
+            dispatchedAt: latest.dispatchedAt.toISOString(),
+            dispatchRef: latest.dispatchRef,
+            transport: latest.transport,
+            transporterId: latest.transporterId,
+            notes: latest.notes,
             markedBy: {
-              id: row.dispatch.marker.id,
-              name: row.dispatch.marker.name,
+              id: latest.marker.id,
+              name: latest.marker.name,
             },
-            createdAt: row.dispatch.createdAt.toISOString(),
+            createdAt: latest.createdAt.toISOString(),
           },
     payments: row.payments.map((payment) => ({
       id: payment.id,
@@ -523,7 +632,7 @@ export function buildRevisionSnapshot(row: ProformaDetailRow): Prisma.InputJsonV
     customer: {
       id: row.customer.id,
       name: row.customer.name,
-      contactPerson: row.customer.contactPerson,
+      contactPerson: row.customer.contacts[0]?.name ?? null,
       mobile: row.customer.mobile,
       email: row.customer.email,
       billingAddress: row.customer.billingAddress,

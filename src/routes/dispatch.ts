@@ -23,11 +23,13 @@ function requireDispatchRead(req: Request, _res: Response, next: NextFunction): 
 
 function dispatchItem(row: ProformaDetailRow) {
   const paid = computePaid(row, row.payments);
+  const proforma = serializeProformaDetail(row);
   return {
     gateMet: paid.gateMet,
     gateReason: paid.gateReason,
+    dispatchState: proforma.dispatchState,
     item: {
-      proforma: serializeProformaDetail(row),
+      proforma,
       customer: {
         id: row.customer.id,
         name: row.customer.name,
@@ -50,13 +52,13 @@ export function createDispatchRouter(): Router {
   router.get("/queue", requireDispatchRead, async (_req, res, next) => {
     try {
       const rows = await prisma.proforma.findMany({
-        where: { status: "ISSUED", dispatch: { is: null } },
+        where: { status: "ISSUED" },
         orderBy: [{ issuedAt: "asc" }, { id: "asc" }],
         include: proformaDetailInclude,
       });
       const items = rows
         .map(dispatchItem)
-        .filter((entry) => entry.gateMet)
+        .filter((entry) => entry.gateMet && entry.dispatchState !== "FULL")
         .map((entry) => entry.item);
       res.status(200).json({ items });
     } catch (err) {
@@ -68,13 +70,13 @@ export function createDispatchRouter(): Router {
   router.get("/waiting", requireDispatchRead, async (_req, res, next) => {
     try {
       const rows = await prisma.proforma.findMany({
-        where: { status: "ISSUED", dispatch: { is: null } },
+        where: { status: "ISSUED" },
         orderBy: [{ issuedAt: "asc" }, { id: "asc" }],
         include: proformaDetailInclude,
       });
       const items = rows
         .map(dispatchItem)
-        .filter((entry) => !entry.gateMet)
+        .filter((entry) => !entry.gateMet && entry.dispatchState !== "FULL")
         .map((entry) => ({ ...entry.item, gateReason: entry.gateReason }));
       res.status(200).json({ items });
     } catch (err) {

@@ -152,6 +152,10 @@ describe("POST /api/v1/customers", () => {
       name: "Acme Tools",
       mobile: "9876500001",
       contactPerson: "Ravi Kumar",
+      contacts: [
+        { name: "Ravi Kumar", mobile: "9876500001", email: "sales@acme.test" },
+      ],
+      preferredTransport: null,
       email: "sales@acme.test",
       billingAddress: "12 Industrial Area, Faridabad",
       gstin: "06ABCDE1234F1Z5",
@@ -173,6 +177,7 @@ describe("POST /api/v1/customers", () => {
         "id",
         "name",
         "contactPerson",
+        "contacts",
         "mobile",
         "email",
         "billingAddress",
@@ -184,6 +189,7 @@ describe("POST /api/v1/customers", () => {
         "creditLimit",
         "creditDays",
         "notes",
+        "preferredTransport",
         "isActive",
         "createdBy",
         "owner",
@@ -211,7 +217,8 @@ describe("POST /api/v1/customers", () => {
     const res = await createCustomerAs(exec1Cookie, {
       name: "Null Fields Co",
       mobile: "9876500002",
-      contactPerson: "",
+      contactPerson: undefined,
+      contacts: [{ name: "Null Contact", mobile: "9876500002" }],
       email: "",
       gstin: "",
       pan: "",
@@ -223,7 +230,10 @@ describe("POST /api/v1/customers", () => {
       dispatchRule: undefined,
     });
     expect(res.status).toBe(201);
-    expect(res.body.contactPerson).toBeNull();
+    expect(res.body.contactPerson).toBe("Null Contact");
+    expect(res.body.contacts).toEqual([
+      { name: "Null Contact", mobile: "9876500002", email: null },
+    ]);
     expect(res.body.email).toBeNull();
     expect(res.body.gstin).toBeNull();
     expect(res.body.pan).toBeNull();
@@ -445,8 +455,10 @@ describe("GET /api/v1/customers", () => {
         "id",
         "name",
         "contactPerson",
+        "contacts",
         "mobile",
         "email",
+        "preferredTransport",
         "dispatchRule",
         "advancePctDefault",
         "isActive",
@@ -682,6 +694,7 @@ describe("GET/PATCH /api/v1/customers/:id", () => {
         "id",
         "name",
         "contactPerson",
+        "contacts",
         "mobile",
         "email",
         "billingAddress",
@@ -693,6 +706,7 @@ describe("GET/PATCH /api/v1/customers/:id", () => {
         "creditLimit",
         "creditDays",
         "notes",
+        "preferredTransport",
         "isActive",
         "createdBy",
         "owner",
@@ -1515,5 +1529,302 @@ describe("P18 hardening: Idempotency-Key reuse across endpoints", () => {
       .send(customerBody({ name: "Idem Cross Co", mobile: "9876999002" }));
     expect(replay.status).toBe(201);
     expect(replay.body.id).toBe(first.body.id);
+  });
+});
+
+describe("Customer contacts + preferred transporter", () => {
+  it("creates a customer with two contacts and an active preferred transporter", async () => {
+    const transport = await prisma.transporter.create({
+      data: { id: newId(), name: "Contacts Two Transport", isActive: true },
+    });
+    const res = await createCustomerAs(exec1Cookie, {
+      name: "Two Contacts Co",
+      mobile: "+91 98000 00001",
+      email: "biz@two.test",
+      contactPerson: undefined,
+      preferredTransportId: transport.id,
+      contacts: [
+        { name: "  Primary Contact  ", mobile: "+91 98000 00011", email: "p@two.test" },
+        { name: "Second Contact", mobile: "98000-00012", email: "" },
+      ],
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.contactPerson).toBe("Primary Contact");
+    expect(res.body.contacts).toEqual([
+      { name: "Primary Contact", mobile: "919800000011", email: "p@two.test" },
+      { name: "Second Contact", mobile: "9800000012", email: null },
+    ]);
+    expect(res.body.preferredTransport).toEqual({
+      id: transport.id,
+      name: "Contacts Two Transport",
+    });
+
+    const stored = await prisma.customerContact.findMany({
+      where: { customerId: res.body.id },
+      orderBy: [{ sortIndex: "asc" }],
+    });
+    expect(stored.map((contact) => [contact.sortIndex, contact.name, contact.mobile])).toEqual([
+      [0, "Primary Contact", "919800000011"],
+      [1, "Second Contact", "9800000012"],
+    ]);
+
+    const detail = await withCookie(
+      request(app).get(`/api/v1/customers/${res.body.id}`),
+      exec1Cookie,
+    );
+    expect(detail.status).toBe(200);
+    expect(detail.body.contacts).toEqual(res.body.contacts);
+    expect(detail.body.contactPerson).toBe("Primary Contact");
+    expect(detail.body.preferredTransport).toEqual(res.body.preferredTransport);
+
+    const list = await withCookie(
+      request(app).get("/api/v1/customers").query({ q: "Two Contacts Co" }),
+      exec1Cookie,
+    );
+    expect(list.status).toBe(200);
+    expect(list.body.items[0].contacts).toEqual(res.body.contacts);
+    expect(list.body.items[0].preferredTransport).toEqual(res.body.preferredTransport);
+  });
+
+  it("accepts one contact and validates contact arrays with exact messages", async () => {
+    const single = await createCustomerAs(exec1Cookie, {
+      name: "One Contact Co",
+      mobile: "9800000002",
+      contactPerson: undefined,
+      contacts: [{ name: "Only Contact", mobile: "9800000012" }],
+    });
+    expect(single.status).toBe(201);
+    expect(single.body.contacts).toEqual([
+      { name: "Only Contact", mobile: "9800000012", email: null },
+    ]);
+
+    const base = {
+      name: "Bad Contacts Co",
+      mobile: "9800000003",
+      contactPerson: undefined,
+    };
+
+    const empty = await createCustomerAs(exec1Cookie, { ...base, contacts: [] });
+    expect(empty.status).toBe(400);
+    expect(empty.body.error.details.contacts).toBe("Add at least one contact person");
+
+    const neither = await withCookie(
+      request(app).post("/api/v1/customers"),
+      exec1Cookie,
+    ).send({
+      name: "No Contacts Co",
+      mobile: "9800000004",
+      billingAddress: "12 Industrial Area, Faridabad",
+    });
+    expect(neither.status).toBe(400);
+    expect(neither.body.error.details.contacts).toBe("Add at least one contact person");
+
+    const halfSecond = await createCustomerAs(exec1Cookie, {
+      ...base,
+      contacts: [
+        { name: "First", mobile: "9800000013" },
+        { name: "Second Only Name" },
+      ],
+    });
+    expect(halfSecond.status).toBe(400);
+    expect(halfSecond.body.error.details.contacts).toBe("Contact 2 needs a name and mobile");
+
+    const halfFirst = await createCustomerAs(exec1Cookie, {
+      ...base,
+      contacts: [{ name: "First Only Name" }],
+    });
+    expect(halfFirst.status).toBe(400);
+    expect(halfFirst.body.error.details.contacts).toBe("Contact 1 needs a name and mobile");
+
+    const badMobile = await createCustomerAs(exec1Cookie, {
+      ...base,
+      contacts: [{ name: "Bad Mobile", mobile: "12-ab" }],
+    });
+    expect(badMobile.status).toBe(400);
+    expect(badMobile.body.error.details.contacts).toBe("Mobile must be 3-20 digits");
+
+    const both = await createCustomerAs(exec1Cookie, {
+      ...base,
+      contactPerson: "Legacy Person",
+      contacts: [{ name: "First", mobile: "9800000013" }],
+    });
+    expect(both.status).toBe(400);
+    expect(both.body.error.details.contacts).toBe("Send contacts, not contactPerson");
+
+    const tooMany = await createCustomerAs(exec1Cookie, {
+      ...base,
+      contacts: [
+        { name: "One", mobile: "9800000013" },
+        { name: "Two", mobile: "9800000014" },
+        { name: "Three", mobile: "9800000015" },
+      ],
+    });
+    expect(tooMany.status).toBe(400);
+    expect(tooMany.body.error.details.contacts).toBeTruthy();
+  });
+
+  it("rejects unknown or inactive preferredTransportId on create", async () => {
+    const inactive = await prisma.transporter.create({
+      data: { id: newId(), name: "Inactive Create Transport", isActive: false },
+    });
+    for (const preferredTransportId of [
+      inactive.id,
+      "01J00000000000000000000000",
+    ]) {
+      const res = await createCustomerAs(exec1Cookie, {
+        name: "Bad Transport Co",
+        mobile: "9800000021",
+        contactPerson: undefined,
+        contacts: [{ name: "Primary", mobile: "9800000022" }],
+        preferredTransportId,
+      });
+      expect(res.status).toBe(400);
+      expect(res.body.error.details.preferredTransportId).toBe(
+        "Unknown or inactive transporter",
+      );
+    }
+  });
+
+  it("replaces contacts on PATCH, supports legacy contactPerson, and creates contact 1 when absent", async () => {
+    const created = await createCustomerAs(exec1Cookie, {
+      name: "Patch Contacts Co",
+      mobile: "9800000031",
+      email: "stored@patch.test",
+      contactPerson: undefined,
+      contacts: [
+        { name: "First Contact", mobile: "9800000032" },
+        { name: "Second Contact", mobile: "9800000033" },
+      ],
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+
+    const replaced = await withCookie(
+      request(app).patch(`/api/v1/customers/${id}`),
+      exec1Cookie,
+    ).send({
+      contacts: [{ name: "Replacement", mobile: "+91 98000-0034" }],
+    });
+    expect(replaced.status).toBe(200);
+    expect(replaced.body.contactPerson).toBe("Replacement");
+    expect(replaced.body.contacts).toEqual([
+      { name: "Replacement", mobile: "91980000034", email: null },
+    ]);
+
+    const emptyPatch = await withCookie(
+      request(app).patch(`/api/v1/customers/${id}`),
+      exec1Cookie,
+    ).send({ contacts: [] });
+    expect(emptyPatch.status).toBe(400);
+    expect(emptyPatch.body.error.details.contacts).toBe("Add at least one contact person");
+
+    const bothPatch = await withCookie(
+      request(app).patch(`/api/v1/customers/${id}`),
+      exec1Cookie,
+    ).send({
+      contactPerson: "Legacy",
+      contacts: [{ name: "New", mobile: "9800000035" }],
+    });
+    expect(bothPatch.status).toBe(400);
+    expect(bothPatch.body.error.details.contacts).toBe("Send contacts, not contactPerson");
+
+    const legacyRename = await withCookie(
+      request(app).patch(`/api/v1/customers/${id}`),
+      exec1Cookie,
+    ).send({ contactPerson: "Legacy Renamed" });
+    expect(legacyRename.status).toBe(200);
+    expect(legacyRename.body.contactPerson).toBe("Legacy Renamed");
+    expect(legacyRename.body.contacts).toEqual([
+      { name: "Legacy Renamed", mobile: "9800000031", email: "stored@patch.test" },
+    ]);
+
+    const noContactsId = newId();
+    await prisma.customer.create({
+      data: {
+        id: noContactsId,
+        name: "No Contacts Existing",
+        mobile: "9800000041",
+        email: "existing@patch.test",
+        billingAddress: "Faridabad",
+        ownerId: exec1Id,
+        createdBy: exec1Id,
+      },
+    });
+    const noContactsDetail = await withCookie(
+      request(app).get(`/api/v1/customers/${noContactsId}`),
+      exec1Cookie,
+    );
+    expect(noContactsDetail.status).toBe(200);
+    expect(noContactsDetail.body.contacts).toEqual([]);
+    expect(noContactsDetail.body.contactPerson).toBeNull();
+
+    const legacyCreate = await withCookie(
+      request(app).patch(`/api/v1/customers/${noContactsId}`),
+      exec1Cookie,
+    ).send({ contactPerson: "Fresh Contact" });
+    expect(legacyCreate.status).toBe(200);
+    expect(legacyCreate.body.contactPerson).toBe("Fresh Contact");
+    expect(legacyCreate.body.contacts).toEqual([
+      { name: "Fresh Contact", mobile: "9800000041", email: "existing@patch.test" },
+    ]);
+  });
+
+  it("validates preferredTransportId changes on PATCH and allows keeping an inactive current value", async () => {
+    const activeA = await prisma.transporter.create({
+      data: { id: newId(), name: "Patch Transport A", isActive: true },
+    });
+    const activeB = await prisma.transporter.create({
+      data: { id: newId(), name: "Patch Transport B", isActive: true },
+    });
+    const inactive = await prisma.transporter.create({
+      data: { id: newId(), name: "Patch Transport Inactive", isActive: false },
+    });
+    const created = await createCustomerAs(exec1Cookie, {
+      name: "Pref Transport Co",
+      mobile: "9800000051",
+      contactPerson: undefined,
+      contacts: [{ name: "Primary", mobile: "9800000052" }],
+      preferredTransportId: activeA.id,
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+
+    const switched = await withCookie(
+      request(app).patch(`/api/v1/customers/${id}`),
+      exec1Cookie,
+    ).send({ preferredTransportId: activeB.id });
+    expect(switched.status).toBe(200);
+    expect(switched.body.preferredTransport).toEqual({
+      id: activeB.id,
+      name: "Patch Transport B",
+    });
+
+    await prisma.transporter.update({
+      where: { id: activeB.id },
+      data: { isActive: false },
+    });
+    const keepInactive = await withCookie(
+      request(app).patch(`/api/v1/customers/${id}`),
+      exec1Cookie,
+    ).send({ notes: "keep current preferred", preferredTransportId: activeB.id });
+    expect(keepInactive.status).toBe(200);
+    expect(keepInactive.body.preferredTransport.id).toBe(activeB.id);
+    expect(keepInactive.body.notes).toBe("keep current preferred");
+
+    for (const badId of [inactive.id, "01J00000000000000000000000"]) {
+      const bad = await withCookie(
+        request(app).patch(`/api/v1/customers/${id}`),
+        exec1Cookie,
+      ).send({ preferredTransportId: badId });
+      expect(bad.status).toBe(400);
+      expect(bad.body.error.details.preferredTransportId).toBe("Transporter is inactive");
+    }
+
+    const cleared = await withCookie(
+      request(app).patch(`/api/v1/customers/${id}`),
+      exec1Cookie,
+    ).send({ preferredTransportId: null });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.preferredTransport).toBeNull();
   });
 });

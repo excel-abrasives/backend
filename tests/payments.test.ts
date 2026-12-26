@@ -125,7 +125,6 @@ async function createCustomerDirect(
     data: {
       id,
       name: name ?? `Customer ${id}`,
-      contactPerson: "Ravi Kumar",
       mobile: "9876500001",
       email: "buyer@example.test",
       billingAddress: "12 Industrial Area, Faridabad",

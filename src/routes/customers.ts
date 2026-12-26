@@ -2,7 +2,7 @@ import { Router, type Request, type RequestHandler } from "express";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
-import { forbidden, notFound } from "../lib/errors.js";
+import { forbidden, notFound, validationError } from "../lib/errors.js";
 import { param } from "../lib/http.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
 import { validateDecimalInput, type DecimalInputOptions } from "../lib/money.js";
@@ -45,6 +45,13 @@ function optionalNullableEmail() {
   return z.preprocess(
     emptyToNull,
     z.string().trim().email().max(190).nullable().optional(),
+  );
+}
+
+function optionalNullableId() {
+  return z.preprocess(
+    emptyToNull,
+    z.string().trim().min(1).nullable().optional(),
   );
 }
 
@@ -91,9 +98,138 @@ const mobileSchema = z.string().transform((value, ctx) => {
   return normalized;
 });
 
+interface ParsedContact {
+  name: string;
+  mobile: string;
+  email: string | null;
+}
+
+const CONTACT_KEYS = new Set(["name", "mobile", "email"]);
+
+/** Validate the 1–2 contact array with the contract's exact `details.contacts` messages. */
+function parseContactsInput(value: unknown): ParsedContact[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw validationError("Validation failed", {
+      contacts: "Add at least one contact person",
+    });
+  }
+  if (value.length > 2) {
+    throw validationError("Validation failed", {
+      contacts: "Add at most two contact persons",
+    });
+  }
+
+  const details: Record<string, string> = {};
+  const parsed: ParsedContact[] = [];
+
+  value.forEach((raw, index) => {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+      details.contacts = details.contacts ?? `Contact ${index + 1} needs a name and mobile`;
+      parsed.push({ name: "", mobile: "", email: null });
+      return;
+    }
+    const obj = raw as Record<string, unknown>;
+    for (const key of Object.keys(obj)) {
+      if (!CONTACT_KEYS.has(key)) {
+        details[`contacts.${index}.${key}`] = "Unknown field";
+      }
+    }
+
+    const name = typeof obj.name === "string" ? obj.name.trim() : "";
+    const rawMobile = typeof obj.mobile === "string" ? obj.mobile.trim() : "";
+    if (name === "" || rawMobile === "") {
+      details.contacts = details.contacts ?? `Contact ${index + 1} needs a name and mobile`;
+    }
+    if (name.length > 120) {
+      details[`contacts.${index}.name`] = "Must be at most 120 characters";
+    }
+
+    let mobile = "";
+    if (rawMobile !== "") {
+      mobile = normalizeMobile(rawMobile);
+      if (!isValidMobile(mobile)) {
+        details.contacts = details.contacts ?? "Mobile must be 3-20 digits";
+        details[`contacts.${index}.mobile`] = "Mobile must be 3-20 digits";
+      }
+    }
+
+    let email: string | null = null;
+    const rawEmail = obj.email;
+    if (rawEmail !== undefined && rawEmail !== null && rawEmail !== "") {
+      if (typeof rawEmail !== "string") {
+        details[`contacts.${index}.email`] = "Enter a valid email address";
+      } else {
+        const trimmed = rawEmail.trim();
+        if (trimmed !== "") {
+          if (trimmed.length > 190) {
+            details[`contacts.${index}.email`] = "Must be at most 190 characters";
+          } else {
+            const emailResult = z.string().email().safeParse(trimmed);
+            if (!emailResult.success) {
+              details[`contacts.${index}.email`] = "Enter a valid email address";
+            } else {
+              email = trimmed;
+            }
+          }
+        }
+      }
+    }
+
+    parsed.push({ name, mobile, email });
+  });
+
+  if (Object.keys(details).length > 0) {
+    throw validationError("Validation failed", details);
+  }
+  return parsed;
+}
+
+function resolveCreateContacts(body: {
+  contacts?: unknown;
+  contactPerson?: string | null;
+  mobile: string;
+  email?: string | null;
+}): ParsedContact[] {
+  if (body.contacts !== undefined && body.contactPerson !== undefined) {
+    throw validationError("Validation failed", {
+      contacts: "Send contacts, not contactPerson",
+    });
+  }
+  if (body.contacts !== undefined) {
+    return parseContactsInput(body.contacts);
+  }
+  if (body.contactPerson !== undefined && body.contactPerson !== null && body.contactPerson.trim() !== "") {
+    return [
+      {
+        name: body.contactPerson.trim(),
+        mobile: body.mobile,
+        email: body.email ?? null,
+      },
+    ];
+  }
+  throw validationError("Validation failed", {
+    contacts: "Add at least one contact person",
+  });
+}
+
+async function assertActiveTransporter(
+  client: Pick<Prisma.TransactionClient, "transporter">,
+  transporterId: string,
+  message: string,
+): Promise<void> {
+  const transporter = await client.transporter.findFirst({
+    where: { id: transporterId, isActive: true },
+    select: { id: true },
+  });
+  if (!transporter) {
+    throw validationError("Validation failed", { preferredTransportId: message });
+  }
+}
+
 const createSchema = z
   .object({
     name: z.string().trim().min(1).max(160),
+    contacts: z.unknown().optional(),
     contactPerson: optionalNullableText(120),
     mobile: mobileSchema,
     email: optionalNullableEmail(),
@@ -106,6 +242,7 @@ const createSchema = z
     creditLimit: creditLimitSchema,
     creditDays: optionalNullableCreditDays,
     notes: optionalNullableText(4000),
+    preferredTransportId: optionalNullableId(),
     ownerId: ownerIdSchema,
   })
   .strict();
@@ -113,6 +250,7 @@ const createSchema = z
 const patchSchema = z
   .object({
     name: z.string().trim().min(1).max(160).optional(),
+    contacts: z.unknown().optional(),
     contactPerson: optionalNullableText(120),
     mobile: mobileSchema.optional(),
     email: optionalNullableEmail(),
@@ -125,6 +263,7 @@ const patchSchema = z
     creditLimit: creditLimitSchema,
     creditDays: optionalNullableCreditDays,
     notes: optionalNullableText(4000),
+    preferredTransportId: optionalNullableId(),
     isActive: z.boolean().optional(),
     ownerId: ownerIdSchema,
   })
@@ -157,7 +296,7 @@ function decodeCustomerCursor(raw: string): CustomerCursor {
 
 const MUTABLE_FIELDS = [
   "name",
-  "contactPerson",
+  "contacts",
   "mobile",
   "email",
   "billingAddress",
@@ -169,6 +308,7 @@ const MUTABLE_FIELDS = [
   "creditLimit",
   "creditDays",
   "notes",
+  "preferredTransport",
   "isActive",
 ] as const satisfies readonly (keyof CustomerResponse)[];
 
@@ -201,6 +341,13 @@ const requireSalesWorkOrAssign: RequestHandler = (req, _res, next) => {
   }
   next(forbidden("Missing permission: sales.work"));
 };
+
+function valuesDiffer(before: unknown, after: unknown): boolean {
+  if (typeof before === "object" || typeof after === "object") {
+    return JSON.stringify(before) !== JSON.stringify(after);
+  }
+  return before !== after;
+}
 
 export function createCustomersRouter(): Router {
   const router = Router();
@@ -272,6 +419,7 @@ export function createCustomersRouter(): Router {
         throw forbidden("Missing permission: customers.assign");
       }
       const ownerId = canAssign ? (body.ownerId ?? null) : auth.user.id;
+      const contacts = resolveCreateContacts(body);
 
       const result = await withIdempotency({
         req,
@@ -280,14 +428,21 @@ export function createCustomersRouter(): Router {
         statusCode: 201,
         create: async (tx, ctx) => {
           await assertAssignableExec(tx, ownerId);
+          if (body.preferredTransportId !== undefined && body.preferredTransportId !== null) {
+            await assertActiveTransporter(
+              tx,
+              body.preferredTransportId,
+              "Unknown or inactive transporter",
+            );
+          }
           const id = newId();
           const created = await tx.customer.create({
             data: {
               id,
               name: body.name,
-              contactPerson: body.contactPerson ?? null,
               mobile: body.mobile,
               email: body.email ?? null,
+              preferredTransportId: body.preferredTransportId ?? null,
               billingAddress: body.billingAddress,
               gstin: body.gstin ?? null,
               pan: body.pan ?? null,
@@ -300,6 +455,15 @@ export function createCustomersRouter(): Router {
               ownerId,
               createdBy: auth.user.id,
               idempotencyKey: ctx.entityIdempotencyKey,
+              contacts: {
+                create: contacts.map((contact, sortIndex) => ({
+                  id: newId(),
+                  name: contact.name,
+                  mobile: contact.mobile,
+                  email: contact.email,
+                  sortIndex,
+                })),
+              },
             },
             include: customerInclude,
           });
@@ -423,6 +587,14 @@ export function createCustomersRouter(): Router {
         throw forbidden("Missing permission: customers.assign");
       }
 
+      if (body.contacts !== undefined && body.contactPerson !== undefined) {
+        throw validationError("Validation failed", {
+          contacts: "Send contacts, not contactPerson",
+        });
+      }
+      const replacementContacts =
+        body.contacts !== undefined ? parseContactsInput(body.contacts) : undefined;
+
       const updated = await prisma.$transaction(async (tx) => {
         const target = await tx.customer.findFirst({
           where: scopedCustomerWhereReq(req, id),
@@ -433,9 +605,24 @@ export function createCustomersRouter(): Router {
           await assertAssignableExec(tx, body.ownerId);
         }
 
+        if (
+          body.preferredTransportId !== undefined &&
+          body.preferredTransportId !== null &&
+          body.preferredTransportId !== target.preferredTransportId
+        ) {
+          const transporter = await tx.transporter.findFirst({
+            where: { id: body.preferredTransportId, isActive: true },
+            select: { id: true },
+          });
+          if (!transporter) {
+            throw validationError("Validation failed", {
+              preferredTransportId: "Transporter is inactive",
+            });
+          }
+        }
+
         const data: Prisma.CustomerUncheckedUpdateInput = {};
         if (body.name !== undefined) data.name = body.name;
-        if (body.contactPerson !== undefined) data.contactPerson = body.contactPerson;
         if (body.mobile !== undefined) data.mobile = body.mobile;
         if (body.email !== undefined) data.email = body.email;
         if (body.billingAddress !== undefined) data.billingAddress = body.billingAddress;
@@ -449,17 +636,78 @@ export function createCustomersRouter(): Router {
         if (body.creditLimit !== undefined) data.creditLimit = body.creditLimit;
         if (body.creditDays !== undefined) data.creditDays = body.creditDays;
         if (body.notes !== undefined) data.notes = body.notes;
+        if (body.preferredTransportId !== undefined) {
+          data.preferredTransportId = body.preferredTransportId;
+        }
         if (body.isActive !== undefined) data.isActive = body.isActive;
-        const ownerChanged =
-          body.ownerId !== undefined && body.ownerId !== target.ownerId;
-        if (ownerChanged) data.ownerId = body.ownerId;
+        if (body.ownerId !== undefined) data.ownerId = body.ownerId;
+        if (Object.keys(data).length > 0) {
+          await tx.customer.update({ where: { id: target.id }, data });
+        }
 
-        const next = await tx.customer.update({
+        if (replacementContacts !== undefined) {
+          await tx.customerContact.deleteMany({ where: { customerId: target.id } });
+          await tx.customerContact.createMany({
+            data: replacementContacts.map((contact, sortIndex) => ({
+              id: newId(),
+              customerId: target.id,
+              name: contact.name,
+              mobile: contact.mobile,
+              email: contact.email,
+              sortIndex,
+            })),
+          });
+        } else if (body.contactPerson !== undefined) {
+          const existingPrimary = await tx.customerContact.findFirst({
+            where: { customerId: target.id, sortIndex: 0 },
+          });
+          if (body.contactPerson !== null && body.contactPerson.trim() !== "") {
+            if (existingPrimary) {
+              await tx.customerContact.update({
+                where: { id: existingPrimary.id },
+                data: {
+                  name: body.contactPerson.trim(),
+                  mobile: target.mobile,
+                  email: target.email,
+                },
+              });
+            } else {
+              await tx.customerContact.create({
+                data: {
+                  id: newId(),
+                  customerId: target.id,
+                  name: body.contactPerson.trim(),
+                  mobile: target.mobile,
+                  email: target.email,
+                  sortIndex: 0,
+                },
+              });
+            }
+          } else {
+            await tx.customerContact.deleteMany({
+              where: { customerId: target.id, sortIndex: 0 },
+            });
+            const remaining = await tx.customerContact.findMany({
+              where: { customerId: target.id },
+              orderBy: [{ sortIndex: "asc" }, { id: "asc" }],
+              select: { id: true },
+            });
+            for (let index = 0; index < remaining.length; index += 1) {
+              await tx.customerContact.update({
+                where: { id: remaining[index]!.id },
+                data: { sortIndex: index },
+              });
+            }
+          }
+        }
+
+        const next = await tx.customer.findUniqueOrThrow({
           where: { id: target.id },
-          data,
           include: customerInclude,
         });
 
+        const ownerChanged =
+          body.ownerId !== undefined && body.ownerId !== target.ownerId;
         if (ownerChanged) {
           await audit(
             {
@@ -478,7 +726,7 @@ export function createCustomersRouter(): Router {
         const before: Record<string, unknown> = {};
         const after: Record<string, unknown> = {};
         for (const field of MUTABLE_FIELDS) {
-          if (beforeValues[field] !== afterValues[field]) {
+          if (valuesDiffer(beforeValues[field], afterValues[field])) {
             before[field] = beforeValues[field];
             after[field] = afterValues[field];
           }

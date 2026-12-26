@@ -15,6 +15,7 @@ import type { AuthContext } from "../types.js";
 import { parseOrThrow } from "../middleware/validate.js";
 import { audit } from "../services/audit.js";
 import { buildCsv, isExportResource, type ExportResource } from "../services/exports.js";
+import { formatQty } from "../services/proformas.js";
 import { isValidDateOnly, parseUtcDay } from "./audit.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -48,6 +49,10 @@ const HEADERS: Record<ExportResource, readonly string[]> = {
     "creditDays",
     "isActive",
     "createdAt",
+    "contact2Name",
+    "contact2Mobile",
+    "contact2Email",
+    "preferredTransport",
   ],
   proformas: [
     "id",
@@ -99,6 +104,9 @@ const HEADERS: Record<ExportResource, readonly string[]> = {
     "markedById",
     "markedByName",
     "createdAt",
+    "item",
+    "qty",
+    "unit",
   ],
   visits: [
     "id",
@@ -144,11 +152,18 @@ async function buildRows(
       const rows = await prisma.customer.findMany({
         where: { ...(range ? { createdAt: range } : {}), ...customerScopeWhere(auth) },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        include: {
+          contacts: {
+            orderBy: [{ sortIndex: "asc" }, { id: "asc" }],
+            select: { name: true, mobile: true, email: true },
+          },
+          preferredTransport: { select: { name: true } },
+        },
       });
       return rows.map((r) => [
         r.id,
         r.name,
-        r.contactPerson,
+        r.contacts[0]?.name ?? null,
         r.mobile,
         r.email,
         r.billingAddress,
@@ -160,6 +175,10 @@ async function buildRows(
         r.creditDays,
         r.isActive,
         r.createdAt.toISOString(),
+        r.contacts[1]?.name ?? null,
+        r.contacts[1]?.mobile ?? null,
+        r.contacts[1]?.email ?? null,
+        r.preferredTransport?.name ?? null,
       ]);
     }
     case "proformas": {
@@ -231,22 +250,40 @@ async function buildRows(
             },
           },
           marker: { select: { id: true, name: true } },
+          items: {
+            orderBy: [
+              { proformaItem: { sortIndex: "asc" } },
+              { id: "asc" },
+            ],
+            include: {
+              proformaItem: { select: { itemName: true, unit: true } },
+            },
+          },
         },
       });
-      return rows.map((r) => [
-        r.id,
-        r.proformaId,
-        r.proforma.piNo,
-        r.proforma.customerId,
-        r.proforma.customer.name,
-        r.dispatchedAt.toISOString(),
-        r.dispatchRef,
-        r.transport,
-        r.notes,
-        r.marker.id,
-        r.marker.name,
-        r.createdAt.toISOString(),
-      ]);
+      return rows.flatMap((r) => {
+        const base = [
+          r.id,
+          r.proformaId,
+          r.proforma.piNo,
+          r.proforma.customerId,
+          r.proforma.customer.name,
+          r.dispatchedAt.toISOString(),
+          r.dispatchRef,
+          r.transport,
+          r.notes,
+          r.marker.id,
+          r.marker.name,
+          r.createdAt.toISOString(),
+        ];
+        if (r.items.length === 0) return [[...base, null, null, null]];
+        return r.items.map((item) => [
+          ...base,
+          item.proformaItem.itemName,
+          formatQty(item.qty),
+          item.proformaItem.unit,
+        ]);
+      });
     }
     case "visits": {
       const rows = await prisma.visit.findMany({

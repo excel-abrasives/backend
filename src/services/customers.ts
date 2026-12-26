@@ -9,16 +9,41 @@ export interface CustomerOwner {
   name: string;
 }
 
+export interface CustomerContactResponse {
+  name: string;
+  mobile: string;
+  email: string | null;
+}
+
+export interface CustomerPreferredTransport {
+  id: string;
+  name: string;
+}
+
 export const customerInclude = {
   owner: { select: { id: true, name: true } },
+  contacts: {
+    orderBy: [{ sortIndex: "asc" as const }, { id: "asc" as const }],
+    select: { name: true, mobile: true, email: true },
+  },
+  preferredTransport: { select: { id: true, name: true } },
 } satisfies Prisma.CustomerInclude;
 
-export type CustomerRow = Customer & { owner: CustomerOwner | null };
+export type CustomerRow = Customer & {
+  owner: CustomerOwner | null;
+  contacts: CustomerContactResponse[];
+  preferredTransport: CustomerPreferredTransport | null;
+};
+
+export function contactPersonOf(row: { contacts: Array<{ name: string }> }): string | null {
+  return row.contacts[0]?.name ?? null;
+}
 
 export interface CustomerResponse {
   id: string;
   name: string;
   contactPerson: string | null;
+  contacts: CustomerContactResponse[];
   mobile: string;
   email: string | null;
   billingAddress: string;
@@ -30,6 +55,7 @@ export interface CustomerResponse {
   creditLimit: string | null;
   creditDays: number | null;
   notes: string | null;
+  preferredTransport: CustomerPreferredTransport | null;
   isActive: boolean;
   createdBy: string;
   owner: CustomerOwner | null;
@@ -41,8 +67,10 @@ export interface CustomerListItem {
   id: string;
   name: string;
   contactPerson: string | null;
+  contacts: CustomerContactResponse[];
   mobile: string;
   email: string | null;
+  preferredTransport: CustomerPreferredTransport | null;
   dispatchRule: Customer["dispatchRule"];
   advancePctDefault: string | null;
   isActive: boolean;
@@ -56,11 +84,26 @@ export interface CustomerDuplicate {
   mobile: string;
 }
 
+function serializeContacts(row: CustomerRow): CustomerContactResponse[] {
+  return row.contacts.map((contact) => ({
+    name: contact.name,
+    mobile: contact.mobile,
+    email: contact.email,
+  }));
+}
+
+function serializePreferredTransport(row: CustomerRow): CustomerPreferredTransport | null {
+  return row.preferredTransport
+    ? { id: row.preferredTransport.id, name: row.preferredTransport.name }
+    : null;
+}
+
 export function serializeCustomer(customer: CustomerRow): CustomerResponse {
   return {
     id: customer.id,
     name: customer.name,
-    contactPerson: customer.contactPerson,
+    contactPerson: contactPersonOf(customer),
+    contacts: serializeContacts(customer),
     mobile: customer.mobile,
     email: customer.email,
     billingAddress: customer.billingAddress,
@@ -72,6 +115,7 @@ export function serializeCustomer(customer: CustomerRow): CustomerResponse {
     creditLimit: formatMoneyNullable(customer.creditLimit),
     creditDays: customer.creditDays,
     notes: customer.notes,
+    preferredTransport: serializePreferredTransport(customer),
     isActive: customer.isActive,
     createdBy: customer.createdBy,
     owner: customer.owner ? { id: customer.owner.id, name: customer.owner.name } : null,
@@ -84,9 +128,11 @@ export function serializeCustomerListItem(customer: CustomerRow): CustomerListIt
   return {
     id: customer.id,
     name: customer.name,
-    contactPerson: customer.contactPerson,
+    contactPerson: contactPersonOf(customer),
+    contacts: serializeContacts(customer),
     mobile: customer.mobile,
     email: customer.email,
+    preferredTransport: serializePreferredTransport(customer),
     dispatchRule: customer.dispatchRule,
     advancePctDefault: formatMoneyNullable(customer.advancePctDefault),
     isActive: customer.isActive,

@@ -171,14 +171,38 @@ beforeAll(async () => {
   managerCookie = await login("exp-manager@test.local", "ExpManagerPass123!");
   execCookie = await login("exp-exec1@test.local", "ExpExec1Pass123!");
 
+  await prisma.transporter.create({
+    data: { id: newId(), name: "Shree Roadlines", isActive: true },
+  });
+  const preferredTransport = await prisma.transporter.findFirstOrThrow({
+    where: { name: "Shree Roadlines" },
+  });
   customer1Id = newId();
   await prisma.customer.create({
     data: {
       id: customer1Id,
       name: 'Acme, "Steel"\nWorks',
-      contactPerson: 'Ravi "R"',
+      contacts: {
+        create: [
+          {
+            id: newId(),
+            name: 'Ravi "R"',
+            mobile: "9876500001",
+            email: "acme@example.test",
+            sortIndex: 0,
+          },
+          {
+            id: newId(),
+            name: "Second, Contact",
+            mobile: "9876500011",
+            email: "second@example.test",
+            sortIndex: 1,
+          },
+        ],
+      },
       mobile: "9876500001",
       email: "acme@example.test",
+      preferredTransportId: preferredTransport.id,
       billingAddress: 'Line1, "Block"\nFaridabad',
       gstin: "06ABCDE1234F1Z5",
       stateCode: "06",
@@ -197,7 +221,6 @@ beforeAll(async () => {
     data: {
       id: customer2Id,
       name: "Beta Traders",
-      contactPerson: null,
       mobile: "9876500002",
       email: null,
       billingAddress: "Faridabad",
@@ -608,7 +631,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       {
         resource: "customers",
         header:
-          "id,name,contactPerson,mobile,email,billingAddress,gstin,stateCode,dispatchRule,advancePctDefault,creditLimit,creditDays,isActive,createdAt",
+          "id,name,contactPerson,mobile,email,billingAddress,gstin,stateCode,dispatchRule,advancePctDefault,creditLimit,creditDays,isActive,createdAt,contact2Name,contact2Mobile,contact2Email,preferredTransport",
         mustContain: [
           customer1Id,
           customer2Id,
@@ -617,6 +640,10 @@ describe("GET /api/v1/exports/:resource.csv", () => {
           "50.00",
           "100000.50",
           "false",
+          '"Second, Contact"',
+          "9876500011",
+          "second@example.test",
+          "Shree Roadlines",
         ],
         rows: 2,
       },
@@ -652,7 +679,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       {
         resource: "dispatch",
         header:
-          "id,proformaId,piNo,customerId,customerName,dispatchedAt,dispatchRef,transport,notes,markedById,markedByName,createdAt",
+          "id,proformaId,piNo,customerId,customerName,dispatchedAt,dispatchRef,transport,notes,markedById,markedByName,createdAt,item,qty,unit",
         mustContain: [
           dispatch1Id,
           "DISP/1",
@@ -912,6 +939,7 @@ describe("P2 hardening: CSV formula injection", () => {
     const created = await withCookie(request(app).post(`${API}/customers`), adminCookie).send({
       name: evilName,
       mobile: "9876500099",
+      contacts: [{ name: "Formula Person", mobile: "9876500099" }],
       billingAddress: "Formula Street",
       dispatchRule: "FULL",
     });

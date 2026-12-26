@@ -314,7 +314,7 @@ export function createPaymentsRouter(): Router {
           const proforma = await tx.proforma.findUnique({
             where: { id: payment.proformaId },
             include: {
-              dispatch: { select: { id: true } },
+              dispatches: { select: { id: true }, take: 1 },
               payments: { select: { id: true, amount: true, status: true } },
             },
           });
@@ -365,7 +365,7 @@ export function createPaymentsRouter(): Router {
             !paidBefore.gateMet &&
             paidAfter.gateMet &&
             proforma.status === "ISSUED" &&
-            proforma.dispatch === null
+            proforma.dispatches.length === 0
           ) {
             const recipients = await dispatchRecipients(tx);
             const payload = gateMetPayload(proforma.id, proforma.piNo);

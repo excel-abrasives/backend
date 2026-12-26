@@ -389,7 +389,6 @@ describe("POST /admin/import/customers — xlsx preview and commit", () => {
       createdBy: adminId,
       dispatchRule: "ADVANCE",
       stateCode: null,
-      contactPerson: null,
       notes: null,
       creditLimit: null,
       creditDays: null,

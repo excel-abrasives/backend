@@ -82,6 +82,7 @@ function customerBody(overrides: Record<string, unknown> = {}) {
   return {
     name: "Forbidden Customer",
     mobile: "9000000101",
+    contacts: [{ name: "Sales Work Contact", mobile: "9000000101" }],
     billingAddress: "12 Industrial Area, Faridabad",
     dispatchRule: "ADVANCE",
     ...overrides,

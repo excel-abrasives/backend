@@ -82,7 +82,6 @@ async function createCustomer(createdBy: string): Promise<string> {
     data: {
       id,
       name: `Customer ${id}`,
-      contactPerson: "Ravi Kumar",
       mobile: "9876500001",
       billingAddress: "12 Industrial Area, Faridabad",
       ownerId: createdBy,

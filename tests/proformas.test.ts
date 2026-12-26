@@ -106,7 +106,17 @@ async function createCustomerDirect(input: {
     data: {
       id,
       name: input.name ?? `Customer ${id}`,
-      contactPerson: "Ravi Kumar",
+      contacts: {
+        create: [
+          {
+            id: newId(),
+            name: "Ravi Kumar",
+            mobile: "9876500001",
+            email: "buyer@example.test",
+            sortIndex: 0,
+          },
+        ],
+      },
       mobile: "9876500001",
       email: "buyer@example.test",
       billingAddress: "12 Industrial Area, Faridabad",
@@ -362,6 +372,8 @@ describe("POST /api/v1/proformas — create DRAFT", () => {
         "updatedAt",
         "items",
         "paid",
+        "dispatchState",
+        "dispatches",
         "dispatch",
         "payments",
         "shares",
@@ -386,6 +398,8 @@ describe("POST /api/v1/proformas — create DRAFT", () => {
       issuedAt: null,
       cancelledAt: null,
       cancelReason: null,
+      dispatchState: "NONE",
+      dispatches: [],
       dispatch: null,
       payments: [],
       shares: [],
@@ -426,6 +440,8 @@ describe("POST /api/v1/proformas — create DRAFT", () => {
         "taxPct",
         "lineTotal",
         "sortIndex",
+        "dispatchedQty",
+        "remainingQty",
       ].sort(),
     );
     expect(body.items[0]).toMatchObject({
@@ -1184,12 +1200,23 @@ describe("GET /api/v1/proformas/:id — detail, payments, shares, dispatch, scop
       dispatchedAt: "2026-12-10T10:00:00.000Z",
       dispatchRef: "LR-123",
       transport: "Road",
+      transporterId: null,
       notes: "Sent via courier",
       markedBy: { id: adminId, name: adminName },
     });
     expect(Object.keys(withDispatch.body.dispatch).sort()).toEqual(
-      ["dispatchedAt", "dispatchRef", "transport", "notes", "markedBy", "createdAt"].sort(),
+      [
+        "dispatchedAt",
+        "dispatchRef",
+        "transport",
+        "transporterId",
+        "notes",
+        "markedBy",
+        "createdAt",
+      ].sort(),
     );
+    expect(withDispatch.body.dispatchState).toBe("PARTIAL");
+    expect(withDispatch.body.dispatches).toHaveLength(1);
   });
 });
 
@@ -1946,6 +1973,9 @@ describe("P1 hardening: proforma row locks", () => {
       .send({
         dispatchedAt: "2026-12-20T10:00:00.000Z",
         dispatchRef: "RACE-DISP-1",
+        items: [
+          { proformaItemId: issued.body.items[0].id, qty: issued.body.items[0].qty },
+        ],
       })
       .then((res) => res);
     await new Promise((r) => setTimeout(r, 100));
@@ -1968,11 +1998,12 @@ describe("P1 hardening: proforma row locks", () => {
 
     const stored = await prisma.proforma.findUniqueOrThrow({
       where: { id },
-      include: { dispatch: true, revisions: true },
+      include: { dispatches: true, revisions: true },
     });
     expect(stored.revisionNo).toBe(0);
     expect(stored.revisions).toHaveLength(0);
-    expect(stored.dispatch?.dispatchRef).toBe("RACE-DISP-1");
+    expect(stored.dispatches).toHaveLength(1);
+    expect(stored.dispatches[0]?.dispatchRef).toBe("RACE-DISP-1");
   });
 });
 
