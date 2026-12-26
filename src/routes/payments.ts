@@ -1,13 +1,14 @@
-import { Router, type Request } from "express";
+import { Router } from "express";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
 import { conflict, notFound } from "../lib/errors.js";
-import { todayIstDateString } from "../lib/dates.js";
+import { isValidDateOnly, todayIstDateString } from "../lib/dates.js";
 import { param } from "../lib/http.js";
-import { formatMoney, validateDecimalInput, type DecimalInputOptions } from "../lib/money.js";
+import { formatMoney } from "../lib/money.js";
 import { newId } from "../lib/ulid.js";
+import { decimalField, emptyToNull } from "../lib/zodFields.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import {
   canSeeAllPayments,
@@ -16,7 +17,7 @@ import {
 } from "../lib/scope.js";
 import { withIdempotency } from "../middleware/idempotency.js";
 import { parseEmptyBody, parseOrThrow, validateBody } from "../middleware/validate.js";
-import { audit } from "../services/audit.js";
+import { audit, auditActor } from "../services/audit.js";
 import {
   createNotifications,
   dispatchRecipients,
@@ -28,39 +29,9 @@ import {
 } from "../services/notifications.js";
 import { paymentInclude, serializePayment } from "../services/payments.js";
 import { computePaid } from "../services/proformas.js";
-import { pushToUsers } from "../services/push.js";
+import { sendPushToUsers } from "../services/push.js";
 
 const PAYMENT_MODES = ["UPI", "NEFT", "RTGS", "CASH", "CHEQUE"] as const;
-
-function emptyToNull(value: unknown): unknown {
-  if (typeof value === "string" && value.trim() === "") return null;
-  return value;
-}
-
-function decimalField(options: DecimalInputOptions) {
-  return z.union([z.string(), z.number()]).transform((value, ctx) => {
-    const result = validateDecimalInput(value, options);
-    if (!result.ok) {
-      ctx.addIssue({ code: "custom", message: result.message });
-      return z.NEVER;
-    }
-    return result.value;
-  });
-}
-
-function isValidDateOnly(value: string): boolean {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  if (!match) return false;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  return (
-    date.getUTCFullYear() === year &&
-    date.getUTCMonth() === month - 1 &&
-    date.getUTCDate() === day
-  );
-}
 
 const listQuerySchema = z
   .object({
@@ -108,16 +79,6 @@ function decodePaymentCursor(raw: string): PaymentCursor {
     }
     return null;
   });
-}
-
-function auditBase(req: Request) {
-  const auth = req.auth!;
-  return {
-    actorId: auth.user.id,
-    actorName: auth.user.name,
-    actorRole: auth.user.role,
-    ip: req.ip ?? null,
-  };
 }
 
 interface PushPlan {
@@ -231,7 +192,7 @@ export function createPaymentsRouter(): Router {
 
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "payment.claimed",
               entityType: "payment",
               entityId: id,
@@ -273,7 +234,7 @@ export function createPaymentsRouter(): Router {
 
       if (!result.replayed && pushPlan.value !== null) {
         const plan = pushPlan.value;
-        void pushToUsers(plan.userIds, plan.payload);
+        void sendPushToUsers(plan.userIds, plan.payload);
       }
 
       res.status(result.status).json(result.body);
@@ -340,7 +301,7 @@ export function createPaymentsRouter(): Router {
 
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "payment.approved",
               entityType: "payment",
               entityId: payment.id,
@@ -381,7 +342,7 @@ export function createPaymentsRouter(): Router {
         });
 
         for (const push of outcome.pushes) {
-          void pushToUsers(push.userIds, push.payload);
+          void sendPushToUsers(push.userIds, push.payload);
         }
         res.status(200).json(outcome.body);
       } catch (err) {
@@ -433,7 +394,7 @@ export function createPaymentsRouter(): Router {
 
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "payment.rejected",
               entityType: "payment",
               entityId: payment.id,
@@ -466,7 +427,7 @@ export function createPaymentsRouter(): Router {
         });
 
         if (outcome.push !== null) {
-          void pushToUsers(outcome.push.userIds, outcome.push.payload);
+          void sendPushToUsers(outcome.push.userIds, outcome.push.payload);
         }
         res.status(200).json(outcome.body);
       } catch (err) {

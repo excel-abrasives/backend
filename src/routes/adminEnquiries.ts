@@ -1,4 +1,4 @@
-import { Router, type Request } from "express";
+import { Router } from "express";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
@@ -7,7 +7,7 @@ import { param } from "../lib/http.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
-import { audit } from "../services/audit.js";
+import { audit, auditActor } from "../services/audit.js";
 
 const ENQUIRY_STATUSES = ["NEW", "READ", "CLOSED"] as const;
 
@@ -67,16 +67,6 @@ function serializeEnquiry(row: EnquiryWithProduct) {
     status: row.status,
     sourcePage: row.sourcePage,
     createdAt: row.createdAt.toISOString(),
-  };
-}
-
-function auditBase(req: Request) {
-  const auth = req.auth!;
-  return {
-    actorId: auth.user.id,
-    actorName: auth.user.name,
-    actorRole: auth.user.role,
-    ip: req.ip ?? null,
   };
 }
 
@@ -155,7 +145,7 @@ export function createAdminEnquiriesRouter(): Router {
 
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "enquiry.status_changed",
             entityType: "enquiry",
             entityId: id,

@@ -233,21 +233,3 @@ export async function sendPushToUsers(
     return { sent: 0, skipped: true };
   }
 }
-
-/**
- * Convenience fire-and-forget helper: fetch device tokens for the user ids, then send.
- * Never throws or rejects.
- */
-export async function pushToUsers(
-  userIds: string[],
-  payload: PushPayload,
-  deps: PushDeps = {},
-): Promise<PushResult> {
-  try {
-    return await sendPushToUsers(userIds, payload, deps);
-  } catch (err) {
-    const log = deps.log ?? defaultLog;
-    log.warn({ err, type: payload.type }, "push failed");
-    return { sent: 0, skipped: true };
-  }
-}

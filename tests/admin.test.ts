@@ -7,6 +7,7 @@ import { prisma } from "../src/db.js";
 import { hashPassword } from "../src/services/auth.js";
 import { newId } from "../src/lib/ulid.js";
 import { resetDb } from "./db.js";
+import { withCookie, login } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:5173";
 const ADMIN_EMAIL = "admin@admin-test.local";
@@ -25,35 +26,6 @@ let indAutomotiveId: string;
 let indAerospaceId: string;
 
 const json = (value: unknown): Prisma.InputJsonValue => value as Prisma.InputJsonValue;
-
-function extractCookie(res: request.Response, name: string): string | undefined {
-  const raw = res.headers["set-cookie"];
-  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  for (const c of cookies) {
-    if (c.startsWith(`${name}=`)) return c.split(";")[0];
-  }
-  return undefined;
-}
-
-async function login(email: string, password: string): Promise<string> {
-  const res = await request(app)
-    .post("/api/v1/auth/login")
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN)
-    .send({ email, password });
-  expect(res.status).toBe(200);
-  const cookie = extractCookie(res, "ea_session");
-  expect(cookie).toBeTruthy();
-  return cookie!;
-}
-
-function withCookie(req: request.Test, cookie: string): request.Test {
-  return req
-    .set("Cookie", cookie)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN);
-}
-
 function fullProductPayload(overrides: Record<string, unknown> = {}) {
   return {
     slug: "single-pass-honing-tools",
@@ -158,8 +130,8 @@ beforeAll(async () => {
     ],
   });
 
-  adminCookie = await login(ADMIN_EMAIL, ADMIN_PASSWORD);
-  execCookie = await login(EXEC_EMAIL, EXEC_PASSWORD);
+  adminCookie = await login(app, ADMIN_EMAIL, ADMIN_PASSWORD, ORIGIN);
+  execCookie = await login(app, EXEC_EMAIL, EXEC_PASSWORD, ORIGIN);
 });
 
 afterAll(async () => {
@@ -179,6 +151,7 @@ describe("admin permissions + CSRF", () => {
     const uploadForbidden = await withCookie(
       request(app).post("/api/v1/admin/uploads/images"),
       execCookie,
+      ORIGIN,
     );
     expect(uploadForbidden.status).toBe(403);
 
@@ -209,6 +182,7 @@ describe("admin products", () => {
     const res = await withCookie(
       request(app).post("/api/v1/admin/products"),
       adminCookie,
+      ORIGIN,
     ).send(fullProductPayload());
     expect(res.status).toBe(201);
     expect(res.body.id).toBeTruthy();
@@ -272,27 +246,27 @@ describe("admin products", () => {
   });
 
   it("validates slug, categoryId, industryIds, unknown fields and duplicates", async () => {
-    const badSlug = await withCookie(request(app).post("/api/v1/admin/products"), adminCookie).send(
+    const badSlug = await withCookie(request(app).post("/api/v1/admin/products"), adminCookie, ORIGIN).send(
       fullProductPayload({ slug: "Bad Slug!", sortIndex: 90 }),
     );
     expect(badSlug.status).toBe(400);
     expect(badSlug.body.error.code).toBe("VALIDATION_ERROR");
     expect(badSlug.body.error.details.slug).toBeTruthy();
 
-    const badCat = await withCookie(request(app).post("/api/v1/admin/products"), adminCookie).send(
+    const badCat = await withCookie(request(app).post("/api/v1/admin/products"), adminCookie, ORIGIN).send(
       fullProductPayload({ slug: "bad-cat-product", categoryId: newId(), sortIndex: 91 }),
     );
     expect(badCat.status).toBe(400);
     expect(badCat.body.error.code).toBe("VALIDATION_ERROR");
     expect(badCat.body.error.details.categoryId).toBeTruthy();
 
-    const badInd = await withCookie(request(app).post("/api/v1/admin/products"), adminCookie).send(
+    const badInd = await withCookie(request(app).post("/api/v1/admin/products"), adminCookie, ORIGIN).send(
       fullProductPayload({ slug: "bad-ind-product", industryIds: [newId()], sortIndex: 92 }),
     );
     expect(badInd.status).toBe(400);
     expect(badInd.body.error.details.industryIds).toBeTruthy();
 
-    const unknown = await withCookie(request(app).post("/api/v1/admin/products"), adminCookie).send({
+    const unknown = await withCookie(request(app).post("/api/v1/admin/products"), adminCookie, ORIGIN).send({
       ...fullProductPayload({ slug: "unknown-field-product", sortIndex: 93 }),
       surprise: true,
     });
@@ -302,6 +276,7 @@ describe("admin products", () => {
     const nestedUnknown = await withCookie(
       request(app).post("/api/v1/admin/products"),
       adminCookie,
+      ORIGIN,
     ).send({
       ...fullProductPayload({ slug: "nested-unknown-product", sortIndex: 94 }),
       facts: [{ label: "x", value: "y", extra: 1 }],
@@ -309,7 +284,7 @@ describe("admin products", () => {
     expect(nestedUnknown.status).toBe(400);
     expect(nestedUnknown.body.error.details["facts.0.extra"]).toBe("Unknown field");
 
-    const dup = await withCookie(request(app).post("/api/v1/admin/products"), adminCookie).send(
+    const dup = await withCookie(request(app).post("/api/v1/admin/products"), adminCookie, ORIGIN).send(
       fullProductPayload({ slug: "single-pass-honing-tools", sortIndex: 95 }),
     );
     expect(dup.status).toBe(409);
@@ -326,7 +301,7 @@ describe("admin products", () => {
     expect(detail.body.variants).toHaveLength(1);
 
     // two more products for pagination/filter tests
-    const hidden = await withCookie(request(app).post("/api/v1/admin/products"), adminCookie).send(
+    const hidden = await withCookie(request(app).post("/api/v1/admin/products"), adminCookie, ORIGIN).send(
       fullProductPayload({
         slug: "hidden-precision",
         name: "Hidden Precision Tool",
@@ -340,7 +315,7 @@ describe("admin products", () => {
       }),
     );
     expect(hidden.status).toBe(201);
-    const cutting = await withCookie(request(app).post("/api/v1/admin/products"), adminCookie).send(
+    const cutting = await withCookie(request(app).post("/api/v1/admin/products"), adminCookie, ORIGIN).send(
       fullProductPayload({
         slug: "cutting-product",
         name: "Cutting Product",
@@ -422,6 +397,7 @@ describe("admin products", () => {
     const patched = await withCookie(
       request(app).patch(`/api/v1/admin/products/${mainProductId}`),
       adminCookie,
+      ORIGIN,
     ).send({
       name: "Renamed Hone",
       onSite: false,
@@ -461,6 +437,7 @@ describe("admin products", () => {
     const slugChanged = await withCookie(
       request(app).patch(`/api/v1/admin/products/${mainProductId}`),
       adminCookie,
+      ORIGIN,
     ).send({ slug: "rented-hone", onSite: true });
     expect(slugChanged.status).toBe(200);
     expect(slugChanged.body.slug).toBe("rented-hone");
@@ -490,13 +467,14 @@ describe("admin products", () => {
     const badPatch = await withCookie(
       request(app).patch(`/api/v1/admin/products/${mainProductId}`),
       adminCookie,
+      ORIGIN,
     ).send({ nope: true });
     expect(badPatch.status).toBe(400);
     expect(badPatch.body.error.details.nope).toBe("Unknown field");
   });
 
   it("creates variants and spec sub-resources, patches, deletes and cascades", async () => {
-    const created = await withCookie(request(app).post("/api/v1/admin/products"), adminCookie).send(
+    const created = await withCookie(request(app).post("/api/v1/admin/products"), adminCookie, ORIGIN).send(
       fullProductPayload({
         slug: "variant-spec-product",
         name: "Variant Spec Product",
@@ -512,6 +490,7 @@ describe("admin products", () => {
     const variantRes = await withCookie(
       request(app).post(`/api/v1/admin/products/${productId}/variants`),
       adminCookie,
+      ORIGIN,
     ).send({
       variantKey: "nested",
       name: "Nested Variant",
@@ -531,6 +510,7 @@ describe("admin products", () => {
     const dupVariant = await withCookie(
       request(app).post(`/api/v1/admin/products/${productId}/variants`),
       adminCookie,
+      ORIGIN,
     ).send({
       variantKey: "nested",
       name: "Duplicate Key",
@@ -544,6 +524,7 @@ describe("admin products", () => {
     const patchedVariant = await withCookie(
       request(app).patch(`/api/v1/admin/variants/${variantId}`),
       adminCookie,
+      ORIGIN,
     ).send({
       name: "Patched Variant",
       group: "Group A",
@@ -561,6 +542,7 @@ describe("admin products", () => {
     const groupRes = await withCookie(
       request(app).post(`/api/v1/admin/variants/${variantId}/spec-groups`),
       adminCookie,
+      ORIGIN,
     ).send({
       title: "Dimensions",
       sortIndex: 1,
@@ -574,6 +556,7 @@ describe("admin products", () => {
     const patchedGroup = await withCookie(
       request(app).patch(`/api/v1/admin/spec-groups/${groupId}`),
       adminCookie,
+      ORIGIN,
     ).send({ title: "Renamed Group", sortIndex: 2 });
     expect(patchedGroup.status).toBe(200);
     expect(patchedGroup.body.title).toBe("Renamed Group");
@@ -582,6 +565,7 @@ describe("admin products", () => {
     const rowRes = await withCookie(
       request(app).post(`/api/v1/admin/spec-groups/${groupId}/rows`),
       adminCookie,
+      ORIGIN,
     ).send({ label: "Length", value: "100 mm", sortIndex: 1 });
     expect(rowRes.status).toBe(201);
     const rowId = rowRes.body.id as string;
@@ -590,6 +574,7 @@ describe("admin products", () => {
     const patchedRow = await withCookie(
       request(app).patch(`/api/v1/admin/spec-rows/${rowId}`),
       adminCookie,
+      ORIGIN,
     ).send({ label: "OAL", value: "101 mm", sortIndex: 0 });
     expect(patchedRow.status).toBe(200);
     expect(patchedRow.body.label).toBe("OAL");
@@ -598,6 +583,7 @@ describe("admin products", () => {
     const deleteRow = await withCookie(
       request(app).delete(`/api/v1/admin/spec-rows/${rowId}`),
       adminCookie,
+      ORIGIN,
     );
     expect(deleteRow.status).toBe(204);
     expect(await prisma.variantSpecRow.findUnique({ where: { id: rowId } })).toBeNull();
@@ -606,6 +592,7 @@ describe("admin products", () => {
     const tableRes = await withCookie(
       request(app).post(`/api/v1/admin/variants/${variantId}/spec-tables`),
       adminCookie,
+      ORIGIN,
     ).send({
       title: "Sizes",
       columns: ["Size", "Code"],
@@ -618,6 +605,7 @@ describe("admin products", () => {
     const patchedTable = await withCookie(
       request(app).patch(`/api/v1/admin/spec-tables/${tableId}`),
       adminCookie,
+      ORIGIN,
     ).send({ rows: [["20", "B"]], note: "Updated" });
     expect(patchedTable.status).toBe(200);
     expect(patchedTable.body.rows).toEqual([["20", "B"]]);
@@ -625,6 +613,7 @@ describe("admin products", () => {
     const deleteTable = await withCookie(
       request(app).delete(`/api/v1/admin/spec-tables/${tableId}`),
       adminCookie,
+      ORIGIN,
     );
     expect(deleteTable.status).toBe(204);
 
@@ -632,6 +621,7 @@ describe("admin products", () => {
     const deleteGroup = await withCookie(
       request(app).delete(`/api/v1/admin/spec-groups/${groupId}`),
       adminCookie,
+      ORIGIN,
     );
     expect(deleteGroup.status).toBe(204);
     expect(await prisma.variantSpecGroup.findUnique({ where: { id: groupId } })).toBeNull();
@@ -641,6 +631,7 @@ describe("admin products", () => {
     const deleteVariant = await withCookie(
       request(app).delete(`/api/v1/admin/variants/${variantId}`),
       adminCookie,
+      ORIGIN,
     );
     expect(deleteVariant.status).toBe(204);
     expect(await prisma.productVariant.findUnique({ where: { id: variantId } })).toBeNull();
@@ -654,7 +645,7 @@ describe("admin products", () => {
   });
 
   it("blocks deleting products/variants referenced by proforma_items (409) and deletes unreferenced (204)", async () => {
-    const productRes = await withCookie(request(app).post("/api/v1/admin/products"), adminCookie).send(
+    const productRes = await withCookie(request(app).post("/api/v1/admin/products"), adminCookie, ORIGIN).send(
       fullProductPayload({
         slug: "referenced-product",
         name: "Referenced Product",
@@ -720,6 +711,7 @@ describe("admin products", () => {
     const deleteProduct = await withCookie(
       request(app).delete(`/api/v1/admin/products/${productId}`),
       adminCookie,
+      ORIGIN,
     );
     expect(deleteProduct.status).toBe(409);
     expect(deleteProduct.body.error.code).toBe("CONFLICT");
@@ -728,6 +720,7 @@ describe("admin products", () => {
     const deleteVariant = await withCookie(
       request(app).delete(`/api/v1/admin/variants/${variantId}`),
       adminCookie,
+      ORIGIN,
     );
     expect(deleteVariant.status).toBe(409);
     expect(deleteVariant.body.error.code).toBe("CONFLICT");
@@ -735,6 +728,7 @@ describe("admin products", () => {
     const freeProduct = await withCookie(
       request(app).post("/api/v1/admin/products"),
       adminCookie,
+      ORIGIN,
     ).send(
       fullProductPayload({
         slug: "free-product",
@@ -749,6 +743,7 @@ describe("admin products", () => {
     const deleteFree = await withCookie(
       request(app).delete(`/api/v1/admin/products/${freeId}`),
       adminCookie,
+      ORIGIN,
     );
     expect(deleteFree.status).toBe(204);
     expect(await prisma.product.findUnique({ where: { id: freeId } })).toBeNull();
@@ -780,7 +775,7 @@ describe("categories + industries", () => {
       ]);
     }
 
-    const created = await withCookie(request(app).post("/api/v1/admin/categories"), adminCookie).send({
+    const created = await withCookie(request(app).post("/api/v1/admin/categories"), adminCookie, ORIGIN).send({
       slug: "coated",
       name: "Coated",
       short: "Coated",
@@ -791,7 +786,7 @@ describe("categories + industries", () => {
     expect(created.body.productCount).toBe(0);
     const catId = created.body.id as string;
 
-    const dup = await withCookie(request(app).post("/api/v1/admin/categories"), adminCookie).send({
+    const dup = await withCookie(request(app).post("/api/v1/admin/categories"), adminCookie, ORIGIN).send({
       slug: "coated",
       name: "Dup",
       short: "Dup",
@@ -803,6 +798,7 @@ describe("categories + industries", () => {
     const patched = await withCookie(
       request(app).patch(`/api/v1/admin/categories/${catId}`),
       adminCookie,
+      ORIGIN,
     ).send({ name: "Coated Tools", slug: "coated-tools" });
     expect(patched.status).toBe(200);
     expect(patched.body.slug).toBe("coated-tools");
@@ -816,10 +812,11 @@ describe("categories + industries", () => {
     const nonEmptyDelete = await withCookie(
       request(app).delete(`/api/v1/admin/categories/${catCuttingId}`),
       adminCookie,
+      ORIGIN,
     );
     expect(nonEmptyDelete.status).toBe(409);
 
-    const emptyCreate = await withCookie(request(app).post("/api/v1/admin/categories"), adminCookie).send({
+    const emptyCreate = await withCookie(request(app).post("/api/v1/admin/categories"), adminCookie, ORIGIN).send({
       slug: "empty-cat",
       name: "Empty",
       short: "Empty",
@@ -829,6 +826,7 @@ describe("categories + industries", () => {
     const del = await withCookie(
       request(app).delete(`/api/v1/admin/categories/${emptyCreate.body.id}`),
       adminCookie,
+      ORIGIN,
     );
     expect(del.status).toBe(204);
   });
@@ -846,6 +844,7 @@ describe("categories + industries", () => {
     const badIds = await withCookie(
       request(app).post("/api/v1/admin/industries"),
       adminCookie,
+      ORIGIN,
     ).send({
       slug: "invalid-ind",
       name: "Invalid",
@@ -860,6 +859,7 @@ describe("categories + industries", () => {
     const created = await withCookie(
       request(app).post("/api/v1/admin/industries"),
       adminCookie,
+      ORIGIN,
     ).send({
       slug: "oil-gas",
       name: "Oil & Gas",
@@ -875,6 +875,7 @@ describe("categories + industries", () => {
     const patched = await withCookie(
       request(app).patch(`/api/v1/admin/industries/${indId}`),
       adminCookie,
+      ORIGIN,
     ).send({ name: "Energy", productIds: [existingProduct.id] });
     expect(patched.status).toBe(200);
     expect(patched.body.name).toBe("Energy");
@@ -883,12 +884,14 @@ describe("categories + industries", () => {
     const badPatch = await withCookie(
       request(app).patch(`/api/v1/admin/industries/${indId}`),
       adminCookie,
+      ORIGIN,
     ).send({ productIds: [newId()] });
     expect(badPatch.status).toBe(400);
 
     const del = await withCookie(
       request(app).delete(`/api/v1/admin/industries/${indId}`),
       adminCookie,
+      ORIGIN,
     );
     expect(del.status).toBe(204);
     expect(await prisma.industryProduct.count({ where: { industryId: indId } })).toBe(0);
@@ -897,7 +900,7 @@ describe("categories + industries", () => {
 
 describe("pages + redirects", () => {
   it("pages CRUD with publish toggle and slug redirect", async () => {
-    const created = await withCookie(request(app).post("/api/v1/admin/pages"), adminCookie).send({
+    const created = await withCookie(request(app).post("/api/v1/admin/pages"), adminCookie, ORIGIN).send({
       slug: "quality",
       title: "Quality",
       body: "Quality body",
@@ -916,6 +919,7 @@ describe("pages + redirects", () => {
     const patched = await withCookie(
       request(app).patch(`/api/v1/admin/pages/${id}`),
       adminCookie,
+      ORIGIN,
     ).send({ isPublished: true, slug: "our-quality", seoTitle: "Quality SEO" });
     expect(patched.status).toBe(200);
     expect(patched.body.isPublished).toBe(true);
@@ -930,12 +934,13 @@ describe("pages + redirects", () => {
     const del = await withCookie(
       request(app).delete(`/api/v1/admin/pages/${id}`),
       adminCookie,
+      ORIGIN,
     );
     expect(del.status).toBe(204);
   });
 
   it("redirects CRUD; invalid fromPath 400; duplicate 409; rejects external/protocol-relative targets", async () => {
-    const invalid = await withCookie(request(app).post("/api/v1/admin/redirects"), adminCookie).send({
+    const invalid = await withCookie(request(app).post("/api/v1/admin/redirects"), adminCookie, ORIGIN).send({
       fromPath: "no-slash",
       toPath: "/products/x",
     });
@@ -954,6 +959,7 @@ describe("pages + redirects", () => {
       const badTo = await withCookie(
         request(app).post("/api/v1/admin/redirects"),
         adminCookie,
+        ORIGIN,
       ).send({ fromPath: "/old-bad", toPath: bad });
       expect(badTo.status).toBe(400);
       expect(badTo.body.error.code).toBe("VALIDATION_ERROR");
@@ -962,6 +968,7 @@ describe("pages + redirects", () => {
       const badFrom = await withCookie(
         request(app).post("/api/v1/admin/redirects"),
         adminCookie,
+        ORIGIN,
       ).send({ fromPath: bad, toPath: "/products" });
       expect(badFrom.status).toBe(400);
       expect(badFrom.body.error.code).toBe("VALIDATION_ERROR");
@@ -971,11 +978,12 @@ describe("pages + redirects", () => {
     const badPatch = await withCookie(
       request(app).patch("/api/v1/admin/redirects/01JUNKNOWNREDIRECT000000000"),
       adminCookie,
+      ORIGIN,
     ).send({ toPath: "//evil.test" });
     expect(badPatch.status).toBe(400);
     expect(badPatch.body.error.details.toPath).toBeTruthy();
 
-    const created = await withCookie(request(app).post("/api/v1/admin/redirects"), adminCookie).send({
+    const created = await withCookie(request(app).post("/api/v1/admin/redirects"), adminCookie, ORIGIN).send({
       fromPath: "/old-promo",
       toPath: "/products",
       note: "Promo",
@@ -984,7 +992,7 @@ describe("pages + redirects", () => {
     expect(created.body.statusCode).toBe(301);
     const id = created.body.id as string;
 
-    const dup = await withCookie(request(app).post("/api/v1/admin/redirects"), adminCookie).send({
+    const dup = await withCookie(request(app).post("/api/v1/admin/redirects"), adminCookie, ORIGIN).send({
       fromPath: "/old-promo",
       toPath: "/somewhere",
     });
@@ -998,6 +1006,7 @@ describe("pages + redirects", () => {
     const patched = await withCookie(
       request(app).patch(`/api/v1/admin/redirects/${id}`),
       adminCookie,
+      ORIGIN,
     ).send({ toPath: "/products?category=precision", statusCode: 302 });
     expect(patched.status).toBe(200);
     expect(patched.body.toPath).toBe("/products?category=precision");
@@ -1006,6 +1015,7 @@ describe("pages + redirects", () => {
     const del = await withCookie(
       request(app).delete(`/api/v1/admin/redirects/${id}`),
       adminCookie,
+      ORIGIN,
     );
     expect(del.status).toBe(204);
   });
@@ -1136,6 +1146,7 @@ describe("admin enquiries", () => {
     const patch = await withCookie(
       request(app).patch(`/api/v1/admin/enquiries/${ids[0]}`),
       adminCookie,
+      ORIGIN,
     ).send({ status: "CLOSED" });
     expect(patch.status).toBe(200);
     expect(patch.body.status).toBe("CLOSED");
@@ -1150,6 +1161,7 @@ describe("admin enquiries", () => {
     const badPatch = await withCookie(
       request(app).patch(`/api/v1/admin/enquiries/${ids[0]}`),
       adminCookie,
+      ORIGIN,
     ).send({ status: "INVALID" });
     expect(badPatch.status).toBe(400);
   });
@@ -1206,6 +1218,7 @@ describe("D-51 derived slugs", () => {
     const first = await withCookie(
       request(app).post("/api/v1/admin/products"),
       adminCookie,
+      ORIGIN,
     ).send(fullProductPayload({ slug: undefined, name: "Single Pass Honing Tool", sortIndex: 30 }));
     expect(first.status).toBe(201);
     expect(first.body.slug).toBe("single-pass-honing-tool");
@@ -1221,6 +1234,7 @@ describe("D-51 derived slugs", () => {
     const second = await withCookie(
       request(app).post("/api/v1/admin/products"),
       adminCookie,
+      ORIGIN,
     ).send(fullProductPayload({ slug: undefined, name: "Single Pass Honing Tool", sortIndex: 31 }));
     expect(second.status).toBe(201);
     expect(second.body.slug).toBe("single-pass-honing-tool-2");
@@ -1230,6 +1244,7 @@ describe("D-51 derived slugs", () => {
     const res = await withCookie(
       request(app).post("/api/v1/admin/products"),
       adminCookie,
+      ORIGIN,
     ).send(fullProductPayload({ slug: undefined, name: "🚀 — !!!", sortIndex: 32 }));
     expect(res.status).toBe(201);
     expect(res.body.slug).toBe("product");
@@ -1239,6 +1254,7 @@ describe("D-51 derived slugs", () => {
     const created = await withCookie(
       request(app).post("/api/v1/admin/products"),
       adminCookie,
+      ORIGIN,
     ).send(fullProductPayload({ slug: undefined, name: "Stable Slug Product", sortIndex: 33 }));
     expect(created.status).toBe(201);
     expect(created.body.slug).toBe("stable-slug-product");
@@ -1246,6 +1262,7 @@ describe("D-51 derived slugs", () => {
     const renamed = await withCookie(
       request(app).patch(`/api/v1/admin/products/${created.body.id as string}`),
       adminCookie,
+      ORIGIN,
     ).send({ name: "Renamed Stable Product" });
     expect(renamed.status).toBe(200);
     expect(renamed.body.name).toBe("Renamed Stable Product");
@@ -1257,6 +1274,7 @@ describe("D-51 derived slugs", () => {
     const slugChanged = await withCookie(
       request(app).patch(`/api/v1/admin/products/${created.body.id as string}`),
       adminCookie,
+      ORIGIN,
     ).send({ slug: "stable-explicit-slug" });
     expect(slugChanged.status).toBe(200);
     expect(slugChanged.body.slug).toBe("stable-explicit-slug");
@@ -1273,6 +1291,7 @@ describe("D-51 derived slugs", () => {
     const first = await withCookie(
       request(app).post("/api/v1/admin/pages"),
       adminCookie,
+      ORIGIN,
     ).send({ title: "Our Quality Promise", body: "Body" });
     expect(first.status).toBe(201);
     expect(first.body.slug).toBe("our-quality-promise");
@@ -1284,6 +1303,7 @@ describe("D-51 derived slugs", () => {
     const second = await withCookie(
       request(app).post("/api/v1/admin/pages"),
       adminCookie,
+      ORIGIN,
     ).send({ title: "Our Quality Promise", body: "Body" });
     expect(second.status).toBe(201);
     expect(second.body.slug).toBe("our-quality-promise-2");
@@ -1293,6 +1313,7 @@ describe("D-51 derived slugs", () => {
     const category = await withCookie(
       request(app).post("/api/v1/admin/categories"),
       adminCookie,
+      ORIGIN,
     ).send({ name: "Bonded Abrasives", short: "Bonded", blurb: "Blurb", sortIndex: 40 });
     expect(category.status).toBe(201);
     expect(category.body.slug).toBe("bonded-abrasives");
@@ -1304,6 +1325,7 @@ describe("D-51 derived slugs", () => {
     const industry = await withCookie(
       request(app).post("/api/v1/admin/industries"),
       adminCookie,
+      ORIGIN,
     ).send({ name: "Rail & Metro", description: "Desc", sortIndex: 40 });
     expect(industry.status).toBe(201);
     expect(industry.body.slug).toBe("rail-metro");
@@ -1317,6 +1339,7 @@ describe("D-51 derived slugs", () => {
     const explicit = await withCookie(
       request(app).post("/api/v1/admin/pages"),
       adminCookie,
+      ORIGIN,
     ).send({ slug: "explicit-page-slug", title: "Different Title", body: "Body" });
     expect(explicit.status).toBe(201);
     expect(explicit.body.slug).toBe("explicit-page-slug");
@@ -1324,6 +1347,7 @@ describe("D-51 derived slugs", () => {
     const invalid = await withCookie(
       request(app).post("/api/v1/admin/pages"),
       adminCookie,
+      ORIGIN,
     ).send({ slug: "Bad Slug!", title: "Invalid", body: "Body" });
     expect(invalid.status).toBe(400);
     expect(invalid.body.error.code).toBe("VALIDATION_ERROR");
@@ -1332,6 +1356,7 @@ describe("D-51 derived slugs", () => {
     const duplicate = await withCookie(
       request(app).post("/api/v1/admin/pages"),
       adminCookie,
+      ORIGIN,
     ).send({ slug: "explicit-page-slug", title: "Duplicate", body: "Body" });
     expect(duplicate.status).toBe(409);
     expect(duplicate.body.error.code).toBe("CONFLICT");

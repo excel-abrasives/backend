@@ -71,7 +71,6 @@ export function resolveHeaderColumns(headers: string[]): ResolvedHeaderColumns {
 
 function numberToText(value: number): string {
   if (!Number.isFinite(value)) return "";
-  if (Number.isInteger(value)) return String(value);
   return String(value);
 }
 

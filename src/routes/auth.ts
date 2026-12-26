@@ -1,4 +1,4 @@
-import { Router, type Request, type RequestHandler, type Response } from "express";
+import { Router, type Request, type Response } from "express";
 import { z } from "zod";
 import { config } from "../config.js";
 import { unauthenticated, validationError } from "../lib/errors.js";
@@ -6,6 +6,7 @@ import { effectivePermissions } from "../lib/permissions.js";
 import { hashToken } from "../lib/tokens.js";
 import { authenticate } from "../middleware/auth.js";
 import type { AppLimiters } from "../middleware/rateLimit.js";
+import { passThrough } from "../middleware/upload.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
 import { prisma } from "../db.js";
 import {
@@ -104,8 +105,6 @@ function parseLogoutBody(req: Request): z.infer<typeof logoutSchema> {
   if (Object.keys(raw as Record<string, unknown>).length === 0) return {};
   return parseOrThrow(logoutSchema, raw);
 }
-
-const passThrough: RequestHandler = (_req, _res, next) => next();
 
 export function createAuthRouter(limiters: AppLimiters | null): Router {
   const authRouter = Router();

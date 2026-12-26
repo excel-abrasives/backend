@@ -35,6 +35,45 @@ const defaultLog: EmailLogger = pino({
 
 const RESEND_API_URL = "https://api.resend.com/emails";
 
+interface ResendEmailPayload {
+  from: string;
+  to: string[];
+  subject: string;
+  text: string;
+  reply_to?: string;
+  attachments?: Array<{ filename: string; content: string }>;
+}
+
+type ResendSendResult =
+  | { ok: true; status?: number }
+  | { ok: false; status?: number; err?: unknown };
+
+async function sendResendEmail(
+  fetchFn: typeof globalThis.fetch,
+  apiKey: string,
+  payload: ResendEmailPayload,
+): Promise<ResendSendResult> {
+  try {
+    const res = await fetchFn(RESEND_API_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const ok = (res as { ok?: boolean }).ok;
+    const status = (res as { status?: number }).status;
+    if (ok === false || (typeof status === "number" && (status < 200 || status >= 300))) {
+      return { ok: false, status };
+    }
+    return { ok: true, status };
+  } catch (err) {
+    return { ok: false, err };
+  }
+}
+
 /** Strip CR/LF and collapse whitespace from values interpolated into email subjects. */
 export function sanitizeSubjectText(value: string): string {
   return value.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
@@ -113,32 +152,22 @@ export async function sendEnquiryEmail(
   }`.slice(0, 200);
   const text = buildEmailText(input);
 
-  try {
-    const res = await fetchFn(RESEND_API_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from: mailFrom,
-        to: recipients,
-        subject,
-        text,
-        ...(input.email ? { reply_to: input.email } : {}),
-      }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    const ok = (res as { ok?: boolean }).ok;
-    const status = (res as { status?: number }).status;
-    if (ok === false || (typeof status === "number" && (status < 200 || status >= 300))) {
-      log.error({ enquiryId: input.id, status }, "enquiry email failed");
-      return;
+  const result = await sendResendEmail(fetchFn, apiKey, {
+    from: mailFrom,
+    to: recipients,
+    subject,
+    text,
+    ...(input.email ? { reply_to: input.email } : {}),
+  });
+  if (!result.ok) {
+    if (result.err !== undefined) {
+      log.error({ err: result.err, enquiryId: input.id }, "enquiry email failed");
+    } else {
+      log.error({ enquiryId: input.id, status: result.status }, "enquiry email failed");
     }
-    log.info({ enquiryId: input.id, recipientCount: recipients.length }, "enquiry email sent");
-  } catch (err) {
-    log.error({ err, enquiryId: input.id }, "enquiry email failed");
+    return;
   }
+  log.info({ enquiryId: input.id, recipientCount: recipients.length }, "enquiry email sent");
 }
 
 export interface ProformaEmailAttachment {
@@ -212,34 +241,23 @@ export async function sendProformaEmail(
     content: attachment.content.toString("base64"),
   }));
 
-  try {
-    const res = await fetchFn(RESEND_API_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from: mailFrom,
-        to: [input.customerEmail],
-        subject,
-        text,
-        ...(attachments.length > 0 ? { attachments } : {}),
-      }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    const ok = (res as { ok?: boolean }).ok;
-    const status = (res as { status?: number }).status;
-    if (ok === false || (typeof status === "number" && (status < 200 || status >= 300))) {
-      log.error({ piNo: input.piNo, status }, "proforma email failed");
-      return { sent: false };
+  const result = await sendResendEmail(fetchFn, apiKey, {
+    from: mailFrom,
+    to: [input.customerEmail],
+    subject,
+    text,
+    ...(attachments.length > 0 ? { attachments } : {}),
+  });
+  if (!result.ok) {
+    if (result.err !== undefined) {
+      log.error({ err: result.err, piNo: input.piNo }, "proforma email failed");
+    } else {
+      log.error({ piNo: input.piNo, status: result.status }, "proforma email failed");
     }
-    log.info({ piNo: input.piNo, recipientCount: 1 }, "proforma email sent");
-    return { sent: true };
-  } catch (err) {
-    log.error({ err, piNo: input.piNo }, "proforma email failed");
     return { sent: false };
   }
+  log.info({ piNo: input.piNo, recipientCount: 1 }, "proforma email sent");
+  return { sent: true };
 }
 
 export interface DigestCounts {
@@ -307,31 +325,20 @@ export async function sendDigestEmail(
 
   const fetchFn = deps.fetch ?? globalThis.fetch;
   const text = buildDigestEmailText(input);
-  try {
-    const res = await fetchFn(RESEND_API_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from: mailFrom,
-        to: input.recipients,
-        subject: "Excel Abrasives daily summary",
-        text,
-      }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    const ok = (res as { ok?: boolean }).ok;
-    const status = (res as { status?: number }).status;
-    if (ok === false || (typeof status === "number" && (status < 200 || status >= 300))) {
-      log.error({ status }, "digest email failed");
-      return { sent: false, skipped: false };
+  const result = await sendResendEmail(fetchFn, apiKey, {
+    from: mailFrom,
+    to: input.recipients,
+    subject: "Excel Abrasives daily summary",
+    text,
+  });
+  if (!result.ok) {
+    if (result.err !== undefined) {
+      log.error({ err: result.err }, "digest email failed");
+    } else {
+      log.error({ status: result.status }, "digest email failed");
     }
-    log.info({ recipientCount: input.recipients.length }, "digest email sent");
-    return { sent: true, skipped: false };
-  } catch (err) {
-    log.error({ err }, "digest email failed");
     return { sent: false, skipped: false };
   }
+  log.info({ recipientCount: input.recipients.length }, "digest email sent");
+  return { sent: true, skipped: false };
 }

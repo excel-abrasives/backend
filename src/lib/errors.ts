@@ -40,7 +40,5 @@ export const notFound = (message = "Not found") => new AppError("NOT_FOUND", 404
 export const conflict = (message = "Conflict") => new AppError("CONFLICT", 409, message);
 export const businessRule = (message: string, details?: Record<string, unknown>) =>
   new AppError("BUSINESS_RULE", 422, message, details);
-export const rateLimited = (message = "Too many requests") =>
-  new AppError("RATE_LIMITED", 429, message);
 export const payloadTooLarge = (message = "Payload too large") =>
   new AppError("PAYLOAD_TOO_LARGE", 413, message);

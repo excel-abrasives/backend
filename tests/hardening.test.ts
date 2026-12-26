@@ -9,6 +9,7 @@ import { hashToken } from "../src/lib/tokens.js";
 import { newId } from "../src/lib/ulid.js";
 import { hashPassword, signAccessToken } from "../src/services/auth.js";
 import { resetDb } from "./db.js";
+import { extractCookie } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:5173";
 const ADMIN_EMAIL = "harden-admin@test.local";
@@ -27,16 +28,6 @@ let app: Express;
 let adminId: string;
 let adminAccessToken: string;
 let alphaId: string;
-
-function extractCookie(res: request.Response, name: string): string | undefined {
-  const raw = res.headers["set-cookie"];
-  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  for (const c of cookies) {
-    if (c.startsWith(`${name}=`)) return c.split(";")[0];
-  }
-  return undefined;
-}
-
 function portalLogin(email: string, password: string) {
   return request(app)
     .post("/api/v1/auth/login")

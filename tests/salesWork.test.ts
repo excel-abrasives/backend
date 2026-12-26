@@ -8,6 +8,7 @@ import { newId } from "../src/lib/ulid.js";
 import { ROLE_DEFAULT_PERMISSIONS } from "../src/lib/permissions.js";
 import { hashPassword } from "../src/services/auth.js";
 import { resetDb } from "./db.js";
+import { withCookie, login } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:5173";
 const API = "/api/v1";
@@ -29,33 +30,6 @@ let execCookie: string;
 let categoryId: string;
 let productId: string;
 let targetCustomerId: string;
-
-function extractCookie(res: request.Response, name: string): string | undefined {
-  const raw = res.headers["set-cookie"];
-  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  for (const c of cookies) {
-    if (c.startsWith(`${name}=`)) return c.split(";")[0];
-  }
-  return undefined;
-}
-
-async function login(email: string): Promise<string> {
-  const res = await request(app)
-    .post(`${API}/auth/login`)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN)
-    .send({ email, password: PASS });
-  expect(res.status).toBe(200);
-  return extractCookie(res, "ea_session")!;
-}
-
-function withCookie(req: request.Test, cookie: string): request.Test {
-  return req
-    .set("Cookie", cookie)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN);
-}
-
 async function createUser(input: {
   email: string;
   role: "ADMIN" | "EDITOR" | "DISPATCH" | "MANAGER" | "SALES_EXEC";
@@ -167,11 +141,11 @@ beforeAll(async () => {
     permissions: [...(ROLE_DEFAULT_PERMISSIONS.SALES_EXEC ?? [])],
   });
 
-  adminCookie = await login("sw-admin@test.local");
-  editorCookie = await login("sw-editor@test.local");
-  dispatchCookie = await login("sw-dispatch@test.local");
-  managerCookie = await login("sw-manager@test.local");
-  execCookie = await login("sw-exec@test.local");
+  adminCookie = await login(app, "sw-admin@test.local", PASS, ORIGIN);
+  editorCookie = await login(app, "sw-editor@test.local", PASS, ORIGIN);
+  dispatchCookie = await login(app, "sw-dispatch@test.local", PASS, ORIGIN);
+  managerCookie = await login(app, "sw-manager@test.local", PASS, ORIGIN);
+  execCookie = await login(app, "sw-exec@test.local", PASS, ORIGIN);
 
   categoryId = newId();
   await prisma.category.create({
@@ -230,6 +204,7 @@ describe("D-53 sales.work", () => {
     const created = await withCookie(
       request(app).post(`${API}/users`),
       adminCookie,
+      ORIGIN,
     ).send({
       name: "Default Sales Exec",
       email: "sw-default-exec@test.local",
@@ -247,22 +222,22 @@ describe("D-53 sales.work", () => {
       [managerCookie, managerId],
     ] as const) {
       expectSalesWorkForbidden(
-        await withCookie(request(app).post(`${API}/customers`), cookie).send(
+        await withCookie(request(app).post(`${API}/customers`), cookie, ORIGIN).send(
           customerBody({ mobile: `900001${id.slice(-5).replace(/\D/g, "1")}` }),
         ),
       );
       expectSalesWorkForbidden(
-        await withCookie(request(app).post(`${API}/proformas`), cookie).send(
+        await withCookie(request(app).post(`${API}/proformas`), cookie, ORIGIN).send(
           proformaBody(targetCustomerId),
         ),
       );
       expectSalesWorkForbidden(
-        await withCookie(request(app).post(`${API}/payments`), cookie).send(
+        await withCookie(request(app).post(`${API}/payments`), cookie, ORIGIN).send(
           paymentBody(draftProformaId),
         ),
       );
       expectSalesWorkForbidden(
-        await withCookie(request(app).post(`${API}/visits`), cookie).send(visitBody()),
+        await withCookie(request(app).post(`${API}/visits`), cookie, ORIGIN).send(visitBody()),
       );
     }
 
@@ -271,6 +246,7 @@ describe("D-53 sales.work", () => {
         await withCookie(
           request(app).patch(`${API}/customers/${targetCustomerId}`),
           cookie,
+          ORIGIN,
         ).send({ notes: "should not apply" }),
       );
     }
@@ -278,24 +254,24 @@ describe("D-53 sales.work", () => {
     // Every proforma mutation requires sales.work too.
     const id = "01JUNKNOWNPROFORMA000000000";
     expectSalesWorkForbidden(
-      await withCookie(request(app).patch(`${API}/proformas/${id}`), managerCookie).send({
+      await withCookie(request(app).patch(`${API}/proformas/${id}`), managerCookie, ORIGIN).send({
         notes: "x",
       }),
     );
     expectSalesWorkForbidden(
-      await withCookie(request(app).delete(`${API}/proformas/${id}`), managerCookie),
+      await withCookie(request(app).delete(`${API}/proformas/${id}`), managerCookie, ORIGIN),
     );
     expectSalesWorkForbidden(
-      await withCookie(request(app).post(`${API}/proformas/${id}/issue`), managerCookie).send(),
+      await withCookie(request(app).post(`${API}/proformas/${id}/issue`), managerCookie, ORIGIN).send(),
     );
     expectSalesWorkForbidden(
-      await withCookie(request(app).post(`${API}/proformas/${id}/revise`), managerCookie).send({}),
+      await withCookie(request(app).post(`${API}/proformas/${id}/revise`), managerCookie, ORIGIN).send({}),
     );
     expectSalesWorkForbidden(
-      await withCookie(request(app).post(`${API}/proformas/${id}/cancel`), managerCookie).send({}),
+      await withCookie(request(app).post(`${API}/proformas/${id}/cancel`), managerCookie, ORIGIN).send({}),
     );
     expectSalesWorkForbidden(
-      await withCookie(request(app).post(`${API}/proformas/${id}/shares`), managerCookie).send({
+      await withCookie(request(app).post(`${API}/proformas/${id}/shares`), managerCookie, ORIGIN).send({
         channel: "WHATSAPP",
         recipient: "9000000000",
       }),
@@ -313,12 +289,14 @@ describe("D-53 sales.work", () => {
       await withCookie(
         request(app).patch(`${API}/customers/${targetCustomerId}`),
         managerCookie,
+        ORIGIN,
       ).send({ notes: "Manager note", gstin: "06ABCDE1234F1Z5" }),
     );
 
     const assignOnly = await withCookie(
       request(app).patch(`${API}/customers/${targetCustomerId}`),
       managerCookie,
+      ORIGIN,
     ).send({ ownerId: execId });
     expect(assignOnly.status).toBe(200);
     expect(assignOnly.body).toMatchObject({
@@ -328,12 +306,12 @@ describe("D-53 sales.work", () => {
     expect(assignOnly.body.notes).toBeNull();
 
     expectSalesWorkForbidden(
-      await withCookie(request(app).post(`${API}/customers`), managerCookie).send(
+      await withCookie(request(app).post(`${API}/customers`), managerCookie, ORIGIN).send(
         customerBody({ name: "Manager Create Customer", mobile: "9000000102" }),
       ),
     );
     expectSalesWorkForbidden(
-      await withCookie(request(app).post(`${API}/proformas`), managerCookie).send(
+      await withCookie(request(app).post(`${API}/proformas`), managerCookie, ORIGIN).send(
         proformaBody(targetCustomerId),
       ),
     );
@@ -344,6 +322,7 @@ describe("D-53 sales.work", () => {
     const created = await withCookie(
       request(app).post(`${API}/customers`),
       execCookie,
+      ORIGIN,
     ).send(
       customerBody({
         name: "Exec Own Customer",
@@ -359,6 +338,7 @@ describe("D-53 sales.work", () => {
     const patched = await withCookie(
       request(app).patch(`${API}/customers/${customerId}`),
       execCookie,
+      ORIGIN,
     ).send({ notes: "Exec own note" });
     expect(patched.status).toBe(200);
     expect(patched.body.notes).toBe("Exec own note");
@@ -366,6 +346,7 @@ describe("D-53 sales.work", () => {
     const draft = await withCookie(
       request(app).post(`${API}/proformas`),
       execCookie,
+      ORIGIN,
     ).send(proformaBody(customerId));
     expect(draft.status).toBe(201);
     expect(draft.body.status).toBe("DRAFT");
@@ -374,6 +355,7 @@ describe("D-53 sales.work", () => {
     const issued = await withCookie(
       request(app).post(`${API}/proformas/${proformaId}/issue`),
       execCookie,
+      ORIGIN,
     ).send();
     expect(issued.status).toBe(200);
     expect(issued.body.status).toBe("ISSUED");
@@ -382,6 +364,7 @@ describe("D-53 sales.work", () => {
     const claim = await withCookie(
       request(app).post(`${API}/payments`),
       execCookie,
+      ORIGIN,
     ).send(paymentBody(proformaId));
     expect(claim.status).toBe(201);
     expect(claim.body).toMatchObject({
@@ -395,6 +378,7 @@ describe("D-53 sales.work", () => {
     const visit = await withCookie(
       request(app).post(`${API}/visits`),
       execCookie,
+      ORIGIN,
     ).send(visitBody({ customerId }));
     expect(visit.status).toBe(201);
     expect(visit.body).toMatchObject({
@@ -412,6 +396,7 @@ describe("D-53 sales.work", () => {
     let req = withCookie(
       request(app).post(`${API}/admin/import/customers`),
       managerCookie,
+      ORIGIN,
     );
     req = req.field("mode", "commit").field("ownerId", execId);
     const res = await req.attach("file", csv, {
@@ -441,6 +426,7 @@ describe("D-53 sales.work", () => {
     const res = await withCookie(
       request(app).post(`${API}/customers`),
       adminCookie,
+      ORIGIN,
     ).send(customerBody({ name: "Admin Created Customer", mobile: "9000000400" }));
     expect(res.status).toBe(201);
     expect(res.body.owner).toBeNull();

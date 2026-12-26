@@ -8,19 +8,9 @@ import {
   visitScopeWhere,
 } from "../lib/scope.js";
 import { computeDispatchState, computePaid } from "../services/proformas.js";
+import { istDayRange } from "../lib/dates.js";
 
-const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-/** Today's calendar day in IST (UTC+05:30) as a UTC instant range [start, end). */
-export function istDayRange(now: Date = new Date()): { start: Date; end: Date } {
-  const shifted = new Date(now.getTime() + IST_OFFSET_MS);
-  const year = shifted.getUTCFullYear();
-  const month = shifted.getUTCMonth();
-  const day = shifted.getUTCDate();
-  const start = new Date(Date.UTC(year, month, day) - IST_OFFSET_MS);
-  return { start, end: new Date(start.getTime() + DAY_MS) };
-}
+export { istDayRange };
 
 export function createDashboardRouter(): Router {
   const router = Router();

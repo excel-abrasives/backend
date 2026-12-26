@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { IST_OFFSET_MS } from "../lib/dates.js";
 
 export interface PiNumberingSettings {
   format: string;
@@ -11,8 +12,6 @@ export interface AllocatedPiNumber {
   seq: number;
   piNo: string;
 }
-
-const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
 /**
  * Indian fiscal year label for a moment in time (IST): April–March.

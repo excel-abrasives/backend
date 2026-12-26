@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
+import { DAY_MS } from "../lib/dates.js";
 import { formatMoney } from "../lib/money.js";
 
 export interface CustomerLedgerSummary {
@@ -25,7 +26,6 @@ export interface LedgerEntry {
 }
 
 const ZERO = new Prisma.Decimal(0);
-const DAY_MS = 24 * 60 * 60 * 1000;
 const TYPE_ORDER: Record<LedgerEntryType, number> = {
   PI: 0,
   PAYMENT: 1,

@@ -1,4 +1,4 @@
-import { Router, type Request } from "express";
+import { Router } from "express";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
@@ -7,7 +7,7 @@ import { param } from "../lib/http.js";
 import { newId } from "../lib/ulid.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
-import { audit } from "../services/audit.js";
+import { audit, auditActor } from "../services/audit.js";
 
 const listQuerySchema = z
   .object({
@@ -31,16 +31,6 @@ const patchSchema = z
     message: "Provide at least one field",
     path: ["_root"],
   });
-
-function auditBase(req: Request) {
-  const auth = req.auth!;
-  return {
-    actorId: auth.user.id,
-    actorName: auth.user.name,
-    actorRole: auth.user.role,
-    ip: req.ip ?? null,
-  };
-}
 
 function serializeTransporter(row: { id: string; name: string; isActive: boolean }) {
   return { id: row.id, name: row.name, isActive: row.isActive };
@@ -96,7 +86,7 @@ export function createTransportersRouter(): Router {
             });
             await audit(
               {
-                ...auditBase(req),
+                ...auditActor(req),
                 action: "transporter.created",
                 entityType: "transporter",
                 entityId: row.id,
@@ -147,7 +137,7 @@ export function createTransportersRouter(): Router {
             });
             await audit(
               {
-                ...auditBase(req),
+                ...auditActor(req),
                 action: "transporter.updated",
                 entityType: "transporter",
                 entityId: row.id,

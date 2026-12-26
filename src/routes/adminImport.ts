@@ -1,10 +1,9 @@
 import path from "node:path";
-import { Router, type Request, type RequestHandler } from "express";
-import multer from "multer";
+import { Router } from "express";
 import { z } from "zod";
 import ExcelJS from "exceljs";
 import { prisma } from "../db.js";
-import { AppError, payloadTooLarge, validationError } from "../lib/errors.js";
+import { AppError, validationError } from "../lib/errors.js";
 import {
   cellValueToText,
   mapRawRows,
@@ -18,36 +17,16 @@ import {
 } from "../lib/customerImport.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import type { AppLimiters } from "../middleware/rateLimit.js";
+import { passThrough, singleFileUpload } from "../middleware/upload.js";
 import { parseOrThrow } from "../middleware/validate.js";
+import { auditActor } from "../services/audit.js";
 import { assertAssignableExec } from "../services/customers.js";
 import { commitCustomerImport, previewCustomerImport } from "../services/customerImport.js";
 
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: MAX_IMPORT_FILE_BYTES, files: 1 },
+const singleFile = singleFileUpload({
+  maxBytes: MAX_IMPORT_FILE_BYTES,
+  tooLargeMessage: "File exceeds the 2 MB limit",
 });
-
-const passThrough: RequestHandler = (_req, _res, next) => next();
-
-const singleFile: RequestHandler = (req, res, next) => {
-  upload.single("file")(req, res, (err: unknown) => {
-    if (!err) return next();
-    if (err instanceof multer.MulterError) {
-      if (err.code === "LIMIT_FILE_SIZE") {
-        return next(payloadTooLarge("File exceeds the 2 MB limit"));
-      }
-      return next(
-        validationError("Validation failed", {
-          file:
-            err.code === "LIMIT_UNEXPECTED_FILE"
-              ? "Unexpected file field or too many files"
-              : "Invalid upload",
-        }),
-      );
-    }
-    next(err);
-  });
-};
 
 const importBodySchema = z
   .object({
@@ -58,16 +37,6 @@ const importBodySchema = z
     ),
   })
   .strict();
-
-function auditBase(req: Request) {
-  const auth = req.auth!;
-  return {
-    actorId: auth.user.id,
-    actorName: auth.user.name,
-    actorRole: auth.user.role,
-    ip: req.ip ?? null,
-  };
-}
 
 async function readXlsxRows(
   buffer: Buffer,
@@ -213,7 +182,7 @@ export function createAdminImportRouter(limiters: AppLimiters | null): Router {
         res.status(200).json(
           await commitCustomerImport(validated, {
             ownerId,
-            actor: auditBase(req),
+            actor: auditActor(req),
             fileName,
           }),
         );

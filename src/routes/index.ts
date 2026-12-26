@@ -30,7 +30,7 @@ export function createApiRouter(
   router.use("/auth", createAuthRouter(limiters));
   router.use("/public", createPublicRouter(limiters, options));
   router.use("/admin/import", createAdminImportRouter(limiters));
-  router.use("/admin", createAdminRouter(limiters, options));
+  router.use("/admin", createAdminRouter(limiters));
   router.use("/products", createCatalogueRouter());
   router.use("/customers", createCustomersRouter());
   router.use("/proformas", createProformasRouter());

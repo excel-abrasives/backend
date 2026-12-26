@@ -277,6 +277,19 @@ export function computePaid(
   };
 }
 
+/** Outstanding amount: total minus approved payments, never negative. */
+export function amountDue(
+  total: Prisma.Decimal | string | number,
+  payments: Array<{ amount: Prisma.Decimal | string | number; status: PaymentStatus | string }>,
+): Prisma.Decimal {
+  let approved = ZERO;
+  for (const payment of payments) {
+    if (payment.status === "APPROVED") approved = approved.plus(new Prisma.Decimal(payment.amount));
+  }
+  const due = new Prisma.Decimal(total).minus(approved);
+  return due.gt(0) ? due : ZERO;
+}
+
 export function computeDispatchedQuantities(
   dispatches: Array<{
     items: Array<{ proformaItemId: string; qty: Prisma.Decimal | string | number }>;

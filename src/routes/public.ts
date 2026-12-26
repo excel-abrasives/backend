@@ -1,4 +1,4 @@
-import { Router, type Request, type RequestHandler } from "express";
+import { Router, type Request } from "express";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { config } from "../config.js";
@@ -11,7 +11,9 @@ import { escapeLike } from "../lib/search.js";
 import { param } from "../lib/http.js";
 import { hashToken } from "../lib/tokens.js";
 import { newId } from "../lib/ulid.js";
+import { emptyToNull } from "../lib/zodFields.js";
 import type { AppLimiters } from "../middleware/rateLimit.js";
+import { passThrough } from "../middleware/upload.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
 import { audit } from "../services/audit.js";
 import {
@@ -21,8 +23,8 @@ import {
 } from "../services/catalogue.js";
 import { sendEnquiryEmail, type EmailLogger } from "../services/email.js";
 import { notifyPaymentClaimRaised } from "../services/notifications.js";
-import { computePaid, formatQty } from "../services/proformas.js";
-import { pushToUsers } from "../services/push.js";
+import { amountDue as computeAmountDue, computePaid, formatQty } from "../services/proformas.js";
+import { sendPushToUsers } from "../services/push.js";
 import { getSettings } from "../services/settings.js";
 import { verifyTurnstileToken, type TurnstileVerifyFn } from "../services/turnstile.js";
 import { buildUpiUri, generateQrDataUrl } from "../services/upi.js";
@@ -33,8 +35,6 @@ export const PUBLIC_CACHE_CONTROL =
 export interface PublicRouterOptions {
   turnstileVerify?: TurnstileVerifyFn;
 }
-
-const passThrough: RequestHandler = (_req, _res, next) => next();
 
 function asObject(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -106,11 +106,6 @@ function toNull(value: string | undefined): string | null {
   return value === undefined || value === "" ? null : value;
 }
 
-function emptyToNull(value: unknown): unknown {
-  if (typeof value === "string" && value.trim() === "") return null;
-  return value;
-}
-
 const claimSchema = z
   .object({
     name: z.preprocess(emptyToNull, z.string().trim().max(120).nullable().optional()),
@@ -124,18 +119,6 @@ const payInclude = {
   payments: { select: { amount: true, status: true } },
 } satisfies Prisma.ProformaInclude;
 
-function amountDueFor(
-  total: Prisma.Decimal,
-  payments: Array<{ amount: Prisma.Decimal; status: string }>,
-): Prisma.Decimal {
-  let approved = new Prisma.Decimal(0);
-  for (const payment of payments) {
-    if (payment.status === "APPROVED") approved = approved.plus(payment.amount);
-  }
-  const due = new Prisma.Decimal(total).minus(approved);
-  return due.gt(0) ? due : new Prisma.Decimal(0);
-}
-
 function emailLogger(req: Request): EmailLogger | undefined {
   const log = req.log;
   if (!log) return undefined;
@@ -143,6 +126,36 @@ function emailLogger(req: Request): EmailLogger | undefined {
     info: (obj, msg) => log.info(obj, msg),
     error: (obj, msg) => log.error(obj, msg),
   };
+}
+
+async function requireTurnstile(
+  tokenInput: string | undefined,
+  ip: string | null,
+  injectedVerify: TurnstileVerifyFn | undefined,
+  verifyRequired: boolean,
+): Promise<void> {
+  // Turnstile: dev bypass when no key and no injected verifier; otherwise fail closed.
+  if (!verifyRequired) return;
+  const token =
+    typeof tokenInput === "string" && tokenInput.trim() !== "" ? tokenInput : null;
+  if (!token) {
+    throw validationError("Validation failed", {
+      turnstileToken: "Verification failed",
+    });
+  }
+  let ok = false;
+  try {
+    ok = injectedVerify
+      ? await injectedVerify(token, ip)
+      : await verifyTurnstileToken(token, ip);
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    throw validationError("Validation failed", {
+      turnstileToken: "Verification failed",
+    });
+  }
 }
 
 // ------------------------------------------------------------------ router
@@ -399,32 +412,12 @@ export function createPublicRouter(
 
         const ip = req.ip ?? null;
 
-        // 2. Turnstile: dev bypass when no key and no injected verifier; otherwise fail closed.
-        const verifyRequired = injectedVerify !== undefined || configuredKey !== "";
-        if (verifyRequired) {
-          const token =
-            typeof body.turnstileToken === "string" && body.turnstileToken.trim() !== ""
-              ? body.turnstileToken
-              : null;
-          if (!token) {
-            throw validationError("Validation failed", {
-              turnstileToken: "Verification failed",
-            });
-          }
-          let ok = false;
-          try {
-            ok = injectedVerify
-              ? await injectedVerify(token, ip)
-              : await verifyTurnstileToken(token, ip);
-          } catch {
-            ok = false;
-          }
-          if (!ok) {
-            throw validationError("Validation failed", {
-              turnstileToken: "Verification failed",
-            });
-          }
-        }
+        await requireTurnstile(
+          body.turnstileToken,
+          ip,
+          injectedVerify,
+          injectedVerify !== undefined || configuredKey !== "",
+        );
 
         const company = toNull(body.company);
         const sourcePage = toNull(body.sourcePage);
@@ -514,7 +507,7 @@ export function createPublicRouter(
       if (!proforma) throw notFound();
 
       const settings = await getSettings();
-      const amountDue = amountDueFor(proforma.total, proforma.payments);
+      const amountDue = computeAmountDue(proforma.total, proforma.payments);
       const amountDueStr = formatMoney(amountDue);
       const paid = computePaid(proforma, proforma.payments);
       const claimPending = proforma.payments.some((payment) => payment.status === "CLAIMED");
@@ -562,32 +555,12 @@ export function createPublicRouter(
         const body = req.body as z.infer<typeof claimSchema>;
         const ip = req.ip ?? null;
 
-        // Turnstile: dev bypass when no key and no injected verifier; otherwise fail closed.
-        const verifyRequired = injectedVerify !== undefined || configuredKey !== "";
-        if (verifyRequired) {
-          const token =
-            typeof body.turnstileToken === "string" && body.turnstileToken.trim() !== ""
-              ? body.turnstileToken
-              : null;
-          if (!token) {
-            throw validationError("Validation failed", {
-              turnstileToken: "Verification failed",
-            });
-          }
-          let ok = false;
-          try {
-            ok = injectedVerify
-              ? await injectedVerify(token, ip)
-              : await verifyTurnstileToken(token, ip);
-          } catch {
-            ok = false;
-          }
-          if (!ok) {
-            throw validationError("Validation failed", {
-              turnstileToken: "Verification failed",
-            });
-          }
-        }
+        await requireTurnstile(
+          body.turnstileToken,
+          ip,
+          injectedVerify,
+          injectedVerify !== undefined || configuredKey !== "",
+        );
 
         const claimNotify = await prisma.$transaction(async (tx) => {
           const proforma = await tx.proforma.findUnique({
@@ -607,7 +580,7 @@ export function createPublicRouter(
             select: { amount: true, status: true },
           });
           const claimPending = payments.some((p) => p.status === "CLAIMED");
-          const amountDue = amountDueFor(proforma.total, payments);
+          const amountDue = computeAmountDue(proforma.total, payments);
 
           if (claimPending) {
             throw conflict("A payment report is already awaiting confirmation");
@@ -661,7 +634,7 @@ export function createPublicRouter(
           });
         });
 
-        void pushToUsers(claimNotify.userIds, claimNotify.payload);
+        void sendPushToUsers(claimNotify.userIds, claimNotify.payload);
 
         res.setHeader("Cache-Control", "no-store");
         res.status(201).json({

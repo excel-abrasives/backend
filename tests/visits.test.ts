@@ -11,6 +11,7 @@ import { prisma } from "../src/db.js";
 import { newId } from "../src/lib/ulid.js";
 import { hashPassword } from "../src/services/auth.js";
 import { resetDb } from "./db.js";
+import { withCookie, login } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:5173";
 const API = "/api/v1";
@@ -83,33 +84,6 @@ const PHOTO_KEYS = [
   "receivedAt",
   "fileUrl",
 ].sort();
-
-function extractCookie(res: request.Response, name: string): string | undefined {
-  const raw = res.headers["set-cookie"];
-  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  for (const c of cookies) {
-    if (c.startsWith(`${name}=`)) return c.split(";")[0];
-  }
-  return undefined;
-}
-
-async function login(email: string, password: string): Promise<string> {
-  const res = await request(app)
-    .post(`${API}/auth/login`)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN)
-    .send({ email, password });
-  expect(res.status).toBe(200);
-  return extractCookie(res, "ea_session")!;
-}
-
-function withCookie(req: request.Test, cookie: string): request.Test {
-  return req
-    .set("Cookie", cookie)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN);
-}
-
 async function createUserDirect(input: {
   email: string;
   password: string;
@@ -185,7 +159,7 @@ async function createVisit(
   cookie: string,
   overrides: Record<string, unknown> = {},
 ): Promise<request.Response> {
-  return withCookie(request(app).post(`${API}/visits`), cookie).send(visitBody(overrides));
+  return withCookie(request(app).post(`${API}/visits`), cookie, ORIGIN).send(visitBody(overrides));
 }
 
 function photoFields(overrides: Record<string, string> = {}): Record<string, string> {
@@ -211,7 +185,7 @@ function uploadPhoto(
     omitFile?: boolean;
   } = {},
 ): request.Test {
-  let req = withCookie(request(app).post(`${API}/visits/${visitId}/photos`), cookie);
+  let req = withCookie(request(app).post(`${API}/visits/${visitId}/photos`), cookie, ORIGIN);
   if (options.idemKey !== undefined) req = req.set("Idempotency-Key", options.idemKey);
   const fields = options.fields ?? photoFields();
   for (const [key, value] of Object.entries(fields)) {
@@ -267,9 +241,9 @@ beforeAll(async () => {
     name: "Meera Manager",
   });
 
-  exec1Cookie = await login(EXEC1_EMAIL, EXEC1_PASSWORD);
-  exec2Cookie = await login(EXEC2_EMAIL, EXEC2_PASSWORD);
-  managerCookie = await login(MANAGER_EMAIL, MANAGER_PASSWORD);
+  exec1Cookie = await login(app, EXEC1_EMAIL, EXEC1_PASSWORD, ORIGIN);
+  exec2Cookie = await login(app, EXEC2_EMAIL, EXEC2_PASSWORD, ORIGIN);
+  managerCookie = await login(app, MANAGER_EMAIL, MANAGER_PASSWORD, ORIGIN);
 
   baseCustomerId = await createCustomerDirect(exec1Id, "Base Customer");
 });
@@ -393,10 +367,10 @@ describe("POST /api/v1/visits (check-in)", () => {
   it("replays an idempotent check-in without creating a duplicate or second audit row", async () => {
     const key = "visit-create-idem-1";
     const body = visitBody({ placeName: "Idempotent Site" });
-    const first = await withCookie(request(app).post(`${API}/visits`), exec1Cookie)
+    const first = await withCookie(request(app).post(`${API}/visits`), exec1Cookie, ORIGIN)
       .set("Idempotency-Key", key)
       .send(body);
-    const second = await withCookie(request(app).post(`${API}/visits`), exec1Cookie)
+    const second = await withCookie(request(app).post(`${API}/visits`), exec1Cookie, ORIGIN)
       .set("Idempotency-Key", key)
       .send(body);
 
@@ -432,6 +406,7 @@ describe("GET /api/v1/visits (list)", () => {
     const exec1List = await withCookie(
       request(app).get(`${API}/visits?customerId=${customerId}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(exec1List.status).toBe(200);
     expect(exec1List.body.items.map((v: { id: string }) => v.id)).toEqual([v1.body.id]);
@@ -440,11 +415,12 @@ describe("GET /api/v1/visits (list)", () => {
     const exec2Foreign = await withCookie(
       request(app).get(`${API}/visits?customerId=${customerId}`),
       exec2Cookie,
+      ORIGIN,
     );
     expect(exec2Foreign.status).toBe(200);
     expect(exec2Foreign.body.items).toEqual([]);
 
-    const allExec1 = await withCookie(request(app).get(`${API}/visits`), exec1Cookie);
+    const allExec1 = await withCookie(request(app).get(`${API}/visits`), exec1Cookie, ORIGIN);
     expect(allExec1.status).toBe(200);
     for (const item of allExec1.body.items) {
       expect(item.exec.id).toBe(exec1Id);
@@ -455,6 +431,7 @@ describe("GET /api/v1/visits (list)", () => {
     const managerList = await withCookie(
       request(app).get(`${API}/visits?customerId=${customerId}`),
       managerCookie,
+      ORIGIN,
     );
     expect(managerList.status).toBe(200);
     expect(managerList.body.items.map((v: { id: string }) => v.id)).toEqual([v1.body.id]);
@@ -462,6 +439,7 @@ describe("GET /api/v1/visits (list)", () => {
     const managerOtherCustomer = await withCookie(
       request(app).get(`${API}/visits?customerId=${otherCustomerId}`),
       managerCookie,
+      ORIGIN,
     );
     expect(managerOtherCustomer.status).toBe(200);
     expect(new Set(managerOtherCustomer.body.items.map((v: { id: string }) => v.id))).toEqual(
@@ -485,6 +463,7 @@ describe("GET /api/v1/visits (list)", () => {
     const otherExec = await withCookie(
       request(app).get(`${API}/visits?execId=${exec2Id}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(otherExec.status).toBe(403);
     expect(otherExec.body.error.code).toBe("FORBIDDEN");
@@ -492,6 +471,7 @@ describe("GET /api/v1/visits (list)", () => {
     const ownExecFilter = await withCookie(
       request(app).get(`${API}/visits?execId=${exec1Id}&customerId=${customerId}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(ownExecFilter.status).toBe(200);
     expect(ownExecFilter.body.items.map((v: { id: string }) => v.id)).toEqual([v1.body.id]);
@@ -499,6 +479,7 @@ describe("GET /api/v1/visits (list)", () => {
     const managerExecFilter = await withCookie(
       request(app).get(`${API}/visits?execId=${exec2Id}&customerId=${otherCustomerId}`),
       managerCookie,
+      ORIGIN,
     );
     expect(managerExecFilter.status).toBe(200);
     expect(managerExecFilter.body.items.map((v: { id: string }) => v.id)).toEqual([v2.body.id]);
@@ -528,6 +509,7 @@ describe("GET /api/v1/visits (list)", () => {
     const list = await withCookie(
       request(app).get(`${API}/visits?customerId=${customerId}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(list.status).toBe(200);
     expect(new Set(list.body.items.map((v: { id: string }) => v.id))).toEqual(
@@ -537,12 +519,14 @@ describe("GET /api/v1/visits (list)", () => {
     const detail = await withCookie(
       request(app).get(`${API}/visits/${otherVisitId}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(detail.status).toBe(200);
 
     const patchOther = await withCookie(
       request(app).patch(`${API}/visits/${otherVisitId}`),
       exec1Cookie,
+      ORIGIN,
     ).send({ notes: "Not my visit" });
     expect(patchOther.status).toBe(404);
     expect(patchOther.body.error.code).toBe("NOT_FOUND");
@@ -559,6 +543,7 @@ describe("GET /api/v1/visits (list)", () => {
     const patchOwn = await withCookie(
       request(app).patch(`${API}/visits/${ownVisit.body.id}`),
       exec1Cookie,
+      ORIGIN,
     ).send({ notes: "Mine" });
     expect(patchOwn.status).toBe(200);
     expect(patchOwn.body.notes).toBe("Mine");
@@ -601,6 +586,7 @@ describe("GET /api/v1/visits (list)", () => {
         `${API}/visits?customerId=${customerId}&from=2024-03-11&to=2024-03-11`,
       ),
       exec2Cookie,
+      ORIGIN,
     );
     expect(filtered.status).toBe(200);
     expect(filtered.body.items.map((v: { id: string }) => v.id)).toEqual([
@@ -611,6 +597,7 @@ describe("GET /api/v1/visits (list)", () => {
     const invalidFrom = await withCookie(
       request(app).get(`${API}/visits?customerId=${customerId}&from=2024-02-30`),
       exec2Cookie,
+      ORIGIN,
     );
     expect(invalidFrom.status).toBe(400);
     expect(invalidFrom.body.error.details.from).toBeTruthy();
@@ -618,6 +605,7 @@ describe("GET /api/v1/visits (list)", () => {
     const invalidTo = await withCookie(
       request(app).get(`${API}/visits?customerId=${customerId}&to=2024-13-01`),
       exec2Cookie,
+      ORIGIN,
     );
     expect(invalidTo.status).toBe(400);
     expect(invalidTo.body.error.details.to).toBeTruthy();
@@ -625,6 +613,7 @@ describe("GET /api/v1/visits (list)", () => {
     const unknownQuery = await withCookie(
       request(app).get(`${API}/visits?foo=bar`),
       exec2Cookie,
+      ORIGIN,
     );
     expect(unknownQuery.status).toBe(400);
     expect(unknownQuery.body.error.details.foo).toBe("Unknown field");
@@ -632,6 +621,7 @@ describe("GET /api/v1/visits (list)", () => {
     const badCursor = await withCookie(
       request(app).get(`${API}/visits?cursor=%%%not-base64`),
       exec2Cookie,
+      ORIGIN,
     );
     expect(badCursor.status).toBe(400);
     expect(badCursor.body.error.details.cursor).toBeTruthy();
@@ -639,6 +629,7 @@ describe("GET /api/v1/visits (list)", () => {
     const badLimit = await withCookie(
       request(app).get(`${API}/visits?limit=0`),
       exec2Cookie,
+      ORIGIN,
     );
     expect(badLimit.status).toBe(400);
     expect(badLimit.body.error.details.limit).toBeTruthy();
@@ -663,6 +654,7 @@ describe("GET /api/v1/visits (list)", () => {
     const page1 = await withCookie(
       request(app).get(`${API}/visits?customerId=${customerId}&limit=2`),
       exec2Cookie,
+      ORIGIN,
     );
     expect(page1.status).toBe(200);
     expect(page1.body.items.map((v: { id: string }) => v.id)).toEqual([
@@ -679,6 +671,7 @@ describe("GET /api/v1/visits (list)", () => {
         )}`,
       ),
       exec2Cookie,
+      ORIGIN,
     );
     expect(page2.status).toBe(200);
     expect(page2.body.items.map((v: { id: string }) => v.id)).toEqual([v1.body.id]);
@@ -692,23 +685,24 @@ describe("GET and PATCH /api/v1/visits/:id", () => {
     expect(created.status).toBe(201);
     const id = created.body.id as string;
 
-    const owner = await withCookie(request(app).get(`${API}/visits/${id}`), exec1Cookie);
+    const owner = await withCookie(request(app).get(`${API}/visits/${id}`), exec1Cookie, ORIGIN);
     expect(owner.status).toBe(200);
     expect(Object.keys(owner.body).sort()).toEqual(VISIT_KEYS);
     expect(owner.body.id).toBe(id);
     expect(owner.body.photos).toEqual([]);
 
-    const manager = await withCookie(request(app).get(`${API}/visits/${id}`), managerCookie);
+    const manager = await withCookie(request(app).get(`${API}/visits/${id}`), managerCookie, ORIGIN);
     expect(manager.status).toBe(200);
     expect(manager.body.id).toBe(id);
 
-    const other = await withCookie(request(app).get(`${API}/visits/${id}`), exec2Cookie);
+    const other = await withCookie(request(app).get(`${API}/visits/${id}`), exec2Cookie, ORIGIN);
     expect(other.status).toBe(404);
     expect(other.body.error.code).toBe("NOT_FOUND");
 
     const missing = await withCookie(
       request(app).get(`${API}/visits/01J00000000000000000000000`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(missing.status).toBe(404);
   });
@@ -724,6 +718,7 @@ describe("GET and PATCH /api/v1/visits/:id", () => {
     const patched = await withCookie(
       request(app).patch(`${API}/visits/${id}`),
       exec1Cookie,
+      ORIGIN,
     ).send({
       checkedOutAt: "2026-12-01T11:00:00.000Z",
       notes: "Done",
@@ -744,6 +739,7 @@ describe("GET and PATCH /api/v1/visits/:id", () => {
     const cleared = await withCookie(
       request(app).patch(`${API}/visits/${id}`),
       exec1Cookie,
+      ORIGIN,
     ).send({ notes: "" });
     expect(cleared.status).toBe(200);
     expect(cleared.body.notes).toBeNull();
@@ -759,6 +755,7 @@ describe("GET and PATCH /api/v1/visits/:id", () => {
     const noop = await withCookie(
       request(app).patch(`${API}/visits/${id}`),
       exec1Cookie,
+      ORIGIN,
     ).send({});
     expect(noop.status).toBe(200);
     expect(
@@ -768,18 +765,21 @@ describe("GET and PATCH /api/v1/visits/:id", () => {
     const otherExec = await withCookie(
       request(app).patch(`${API}/visits/${id}`),
       exec2Cookie,
+      ORIGIN,
     ).send({ notes: "Hijack" });
     expect(otherExec.status).toBe(404);
 
     const manager = await withCookie(
       request(app).patch(`${API}/visits/${id}`),
       managerCookie,
+      ORIGIN,
     ).send({ notes: "Manager edit" });
     expect(manager.status).toBe(404);
 
     const unknown = await withCookie(
       request(app).patch(`${API}/visits/${id}`),
       exec1Cookie,
+      ORIGIN,
     ).send({ extra: 1 });
     expect(unknown.status).toBe(400);
     expect(unknown.body.error.details.extra).toBe("Unknown field");
@@ -787,6 +787,7 @@ describe("GET and PATCH /api/v1/visits/:id", () => {
     const badDate = await withCookie(
       request(app).patch(`${API}/visits/${id}`),
       exec1Cookie,
+      ORIGIN,
     ).send({ checkedOutAt: "nope" });
     expect(badDate.status).toBe(400);
     expect(badDate.body.error.details.checkedOutAt).toBeTruthy();
@@ -794,6 +795,7 @@ describe("GET and PATCH /api/v1/visits/:id", () => {
     const earlierCheckout = await withCookie(
       request(app).patch(`${API}/visits/${id}`),
       exec1Cookie,
+      ORIGIN,
     ).send({ checkedOutAt: "2026-12-01T09:00:00.000Z" });
     expect(earlierCheckout.status).toBe(400);
     expect(earlierCheckout.body.error.code).toBe("VALIDATION_ERROR");
@@ -802,6 +804,7 @@ describe("GET and PATCH /api/v1/visits/:id", () => {
     const clearedCheckout = await withCookie(
       request(app).patch(`${API}/visits/${id}`),
       exec1Cookie,
+      ORIGIN,
     ).send({ checkedOutAt: null });
     expect(clearedCheckout.status).toBe(200);
     expect(clearedCheckout.body.checkedOutAt).toBeNull();
@@ -859,6 +862,7 @@ describe("POST /api/v1/visits/:id/photos and file serving", () => {
     const detail = await withCookie(
       request(app).get(`${API}/visits/${visitId}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(detail.status).toBe(200);
     expect(detail.body.photos).toHaveLength(1);
@@ -867,6 +871,7 @@ describe("POST /api/v1/visits/:id/photos and file serving", () => {
     const list = await withCookie(
       request(app).get(`${API}/visits?customerId=${customerId}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(list.status).toBe(200);
     expect(list.body.items).toHaveLength(1);
@@ -899,13 +904,14 @@ describe("POST /api/v1/visits/:id/photos and file serving", () => {
     expect(managerFile.status).toBe(200);
     expect((managerFile.body as Buffer).equals(JPEG_BUFFER)).toBe(true);
 
-    const otherFile = await withCookie(request(app).get(url), exec2Cookie);
+    const otherFile = await withCookie(request(app).get(url), exec2Cookie, ORIGIN);
     expect(otherFile.status).toBe(404);
     expect(otherFile.body.error.code).toBe("NOT_FOUND");
 
     const missingFile = await withCookie(
       request(app).get(`${API}/visits/photos/01J00000000000000000000000/file`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(missingFile.status).toBe(404);
   });
@@ -1083,6 +1089,7 @@ describe("P4 hardening: uploads rate limiter on visit photos", () => {
       let req = withCookie(
         request(appInstance).post(`${API}/visits/${visitId}/photos`),
         cookie,
+        ORIGIN,
       );
       for (const [key, value] of Object.entries(photoFields())) req = req.field(key, value);
       return req.attach("file", JPEG_BUFFER, { filename: name, contentType: "image/jpeg" });

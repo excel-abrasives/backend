@@ -7,6 +7,7 @@ import { prisma } from "../src/db.js";
 import { newId } from "../src/lib/ulid.js";
 import { hashPassword } from "../src/services/auth.js";
 import { resetDb } from "./db.js";
+import { withCookie, login } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:5173";
 const API = "/api/v1";
@@ -42,33 +43,6 @@ let exec1Cookie: string;
 let exec2Cookie: string;
 
 let piSeq = 0;
-
-function extractCookie(res: request.Response, name: string): string | undefined {
-  const raw = res.headers["set-cookie"];
-  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  for (const c of cookies) {
-    if (c.startsWith(`${name}=`)) return c.split(";")[0];
-  }
-  return undefined;
-}
-
-async function login(email: string, password: string): Promise<string> {
-  const res = await request(app)
-    .post(`${API}/auth/login`)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN)
-    .send({ email, password });
-  expect(res.status).toBe(200);
-  return extractCookie(res, "ea_session")!;
-}
-
-function withCookie(req: request.Test, cookie: string): request.Test {
-  return req
-    .set("Cookie", cookie)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN);
-}
-
 async function createUserDirect(input: {
   email: string;
   password: string;
@@ -249,6 +223,7 @@ async function markDispatch(
   return withCookie(
     request(app).post(`${API}/proformas/${proformaId}/dispatch`),
     cookie,
+    ORIGIN,
   ).send(payload);
 }
 
@@ -344,11 +319,11 @@ beforeAll(async () => {
     })
   ).id;
 
-  managerCookie = await login(MANAGER_EMAIL, MANAGER_PASSWORD);
-  dispatchCookie = await login(DISPATCH_EMAIL, DISPATCH_PASSWORD);
-  dispatchOnlyCookie = await login(DISPATCH_ONLY_EMAIL, DISPATCH_ONLY_PASSWORD);
-  exec1Cookie = await login(EXEC1_EMAIL, EXEC1_PASSWORD);
-  exec2Cookie = await login(EXEC2_EMAIL, EXEC2_PASSWORD);
+  managerCookie = await login(app, MANAGER_EMAIL, MANAGER_PASSWORD, ORIGIN);
+  dispatchCookie = await login(app, DISPATCH_EMAIL, DISPATCH_PASSWORD, ORIGIN);
+  dispatchOnlyCookie = await login(app, DISPATCH_ONLY_EMAIL, DISPATCH_ONLY_PASSWORD, ORIGIN);
+  exec1Cookie = await login(app, EXEC1_EMAIL, EXEC1_PASSWORD, ORIGIN);
+  exec2Cookie = await login(app, EXEC2_EMAIL, EXEC2_PASSWORD, ORIGIN);
 });
 
 describe("Dispatch authorization", () => {
@@ -364,11 +339,11 @@ describe("Dispatch authorization", () => {
   });
 
   it("forbids execs without dispatch.mark or proformas.view_all", async () => {
-    const queue = await withCookie(request(app).get(`${API}/dispatch/queue`), exec1Cookie);
+    const queue = await withCookie(request(app).get(`${API}/dispatch/queue`), exec1Cookie, ORIGIN);
     expect(queue.status).toBe(403);
     expect(queue.body.error.code).toBe("FORBIDDEN");
 
-    const waiting = await withCookie(request(app).get(`${API}/dispatch/waiting`), exec1Cookie);
+    const waiting = await withCookie(request(app).get(`${API}/dispatch/waiting`), exec1Cookie, ORIGIN);
     expect(waiting.status).toBe(403);
     expect(waiting.body.error.code).toBe("FORBIDDEN");
 
@@ -383,17 +358,20 @@ describe("Dispatch authorization", () => {
     const dispatchOnlyQueue = await withCookie(
       request(app).get(`${API}/dispatch/queue`),
       dispatchOnlyCookie,
+      ORIGIN,
     );
     expect(dispatchOnlyQueue.status).toBe(200);
 
     const managerQueue = await withCookie(
       request(app).get(`${API}/dispatch/queue`),
       managerCookie,
+      ORIGIN,
     );
     expect(managerQueue.status).toBe(200);
     const managerWaiting = await withCookie(
       request(app).get(`${API}/dispatch/waiting`),
       managerCookie,
+      ORIGIN,
     );
     expect(managerWaiting.status).toBe(200);
 
@@ -505,6 +483,7 @@ describe("GET /api/v1/dispatch/queue and /waiting", () => {
     const queueRes = await withCookie(
       request(app).get(`${API}/dispatch/queue`),
       dispatchCookie,
+      ORIGIN,
     );
     expect(queueRes.status).toBe(200);
     const queueIds = queueRes.body.items.map(
@@ -547,6 +526,7 @@ describe("GET /api/v1/dispatch/queue and /waiting", () => {
     const waitingRes = await withCookie(
       request(app).get(`${API}/dispatch/waiting`),
       dispatchCookie,
+      ORIGIN,
     );
     expect(waitingRes.status).toBe(200);
     const waitingIds = waitingRes.body.items.map(
@@ -691,13 +671,14 @@ describe("POST /api/v1/proformas/:id/dispatch", () => {
     ).toBe(0);
 
     // Dispatched PI disappears from queue and waiting.
-    const queue = await withCookie(request(app).get(`${API}/dispatch/queue`), dispatchCookie);
+    const queue = await withCookie(request(app).get(`${API}/dispatch/queue`), dispatchCookie, ORIGIN);
     expect(
       queue.body.items.map((item: { proforma: { id: string } }) => item.proforma.id),
     ).not.toContain(pi.id);
     const waiting = await withCookie(
       request(app).get(`${API}/dispatch/waiting`),
       dispatchCookie,
+      ORIGIN,
     );
     expect(
       waiting.body.items.map((item: { proforma: { id: string } }) => item.proforma.id),
@@ -707,6 +688,7 @@ describe("POST /api/v1/proformas/:id/dispatch", () => {
     const revise = await withCookie(
       request(app).post(`${API}/proformas/${pi.id}/revise`),
       dispatchCookie,
+      ORIGIN,
     ).send({});
     expect(revise.status).toBe(403);
     expect(revise.body.error).toEqual({
@@ -716,6 +698,7 @@ describe("POST /api/v1/proformas/:id/dispatch", () => {
     const cancel = await withCookie(
       request(app).post(`${API}/proformas/${pi.id}/cancel`),
       dispatchCookie,
+      ORIGIN,
     ).send({});
     expect(cancel.status).toBe(403);
     expect(cancel.body.error).toEqual({
@@ -817,6 +800,7 @@ describe("POST /api/v1/proformas/:id/dispatch", () => {
     const other = await withCookie(
       request(app).post(`${API}/proformas/${pi.id}/dispatch`),
       exec2Cookie,
+      ORIGIN,
     ).send(dispatchBody());
     expect(other.status).toBe(403);
   });
@@ -875,7 +859,7 @@ describe("POST /api/v1/proformas/:id/dispatch", () => {
 describe("Partial dispatch, transporter snapshot and per-line quantities", () => {
   it("supports partial then full dispatch with remaining quantities, notifications, audit, queue and dashboard", async () => {
     const customerId = await createCustomerDirect(exec1Id);
-    const adminCookie = await login(ADMIN_EMAIL, ADMIN_PASSWORD);
+    const adminCookie = await login(app, ADMIN_EMAIL, ADMIN_PASSWORD, ORIGIN);
     const pi = await createProformaDirect({
       customerId,
       createdBy: exec1Id,
@@ -892,6 +876,7 @@ describe("Partial dispatch, transporter snapshot and per-line quantities", () =>
     const queueBefore = await withCookie(
       request(app).get(`${API}/dispatch/queue`),
       dispatchCookie,
+      ORIGIN,
     );
     expect(
       queueBefore.body.items.map((entry: { proforma: { id: string } }) => entry.proforma.id),
@@ -899,6 +884,7 @@ describe("Partial dispatch, transporter snapshot and per-line quantities", () =>
     const dashBefore = await withCookie(
       request(app).get(`${API}/dashboard`),
       dispatchCookie,
+      ORIGIN,
     );
 
     const partial = await markDispatch(
@@ -970,6 +956,7 @@ describe("Partial dispatch, transporter snapshot and per-line quantities", () =>
     const queueAfterPartial = await withCookie(
       request(app).get(`${API}/dispatch/queue`),
       dispatchCookie,
+      ORIGIN,
     );
     expect(
       queueAfterPartial.body.items.map(
@@ -979,6 +966,7 @@ describe("Partial dispatch, transporter snapshot and per-line quantities", () =>
     const waitingAfterPartial = await withCookie(
       request(app).get(`${API}/dispatch/waiting`),
       dispatchCookie,
+      ORIGIN,
     );
     expect(
       waitingAfterPartial.body.items.map(
@@ -988,6 +976,7 @@ describe("Partial dispatch, transporter snapshot and per-line quantities", () =>
     const dashAfterPartial = await withCookie(
       request(app).get(`${API}/dashboard`),
       dispatchCookie,
+      ORIGIN,
     );
     expect(dashAfterPartial.body.dispatchQueue).toBe(dashBefore.body.dispatchQueue);
 
@@ -995,12 +984,14 @@ describe("Partial dispatch, transporter snapshot and per-line quantities", () =>
     const revise = await withCookie(
       request(app).post(`${API}/proformas/${pi.id}/revise`),
       adminCookie,
+      ORIGIN,
     ).send({ reason: "too late" });
     expect(revise.status).toBe(409);
     expect(revise.body.error.message).toBe("Dispatched proformas cannot be revised");
     const cancel = await withCookie(
       request(app).post(`${API}/proformas/${pi.id}/cancel`),
       adminCookie,
+      ORIGIN,
     ).send({});
     expect(cancel.status).toBe(409);
     expect(cancel.body.error.message).toBe("Dispatched proformas cannot be cancelled");
@@ -1043,6 +1034,7 @@ describe("Partial dispatch, transporter snapshot and per-line quantities", () =>
     const queueAfterFull = await withCookie(
       request(app).get(`${API}/dispatch/queue`),
       dispatchCookie,
+      ORIGIN,
     );
     expect(
       queueAfterFull.body.items.map(
@@ -1052,6 +1044,7 @@ describe("Partial dispatch, transporter snapshot and per-line quantities", () =>
     const dashAfterFull = await withCookie(
       request(app).get(`${API}/dashboard`),
       dispatchCookie,
+      ORIGIN,
     );
     expect(dashAfterFull.body.dispatchQueue).toBe(dashBefore.body.dispatchQueue - 1);
   });
@@ -1127,6 +1120,7 @@ describe("Partial dispatch, transporter snapshot and per-line quantities", () =>
     const missing = await withCookie(
       request(app).post(`${API}/proformas/${pi.id}/dispatch`),
       dispatchCookie,
+      ORIGIN,
     ).send({
       dispatchedAt: "2026-12-10T09:30:00.000Z",
       dispatchRef: "NO-ITEMS",
@@ -1264,7 +1258,7 @@ describe("Partial dispatch, transporter snapshot and per-line quantities", () =>
   });
 
   it("exports dispatch.csv with one row per dispatched line item", async () => {
-    const adminCookie = await login(ADMIN_EMAIL, ADMIN_PASSWORD);
+    const adminCookie = await login(app, ADMIN_EMAIL, ADMIN_PASSWORD, ORIGIN);
     const transporter = await prisma.transporter.create({
       data: { id: newId(), name: "CSV Transport", isActive: true },
     });
@@ -1296,6 +1290,7 @@ describe("Partial dispatch, transporter snapshot and per-line quantities", () =>
     const csv = await withCookie(
       request(app).get(`${API}/exports/dispatch.csv`),
       adminCookie,
+      ORIGIN,
     );
     expect(csv.status).toBe(200);
     expect(csv.text.split(/\r?\n/)[0]).toBe(

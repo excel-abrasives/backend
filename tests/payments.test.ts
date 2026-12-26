@@ -7,6 +7,7 @@ import { prisma } from "../src/db.js";
 import { newId } from "../src/lib/ulid.js";
 import { hashPassword } from "../src/services/auth.js";
 import { resetDb } from "./db.js";
+import { withCookie, login, anonMutation } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:5173";
 const API = "/api/v1";
@@ -59,37 +60,6 @@ const PAYMENT_KEYS = [
   "rejectionReason",
   "createdAt",
 ].sort();
-
-function extractCookie(res: request.Response, name: string): string | undefined {
-  const raw = res.headers["set-cookie"];
-  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  for (const c of cookies) {
-    if (c.startsWith(`${name}=`)) return c.split(";")[0];
-  }
-  return undefined;
-}
-
-async function login(email: string, password: string): Promise<string> {
-  const res = await request(app)
-    .post(`${API}/auth/login`)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN)
-    .send({ email, password });
-  expect(res.status).toBe(200);
-  return extractCookie(res, "ea_session")!;
-}
-
-function withCookie(req: request.Test, cookie: string): request.Test {
-  return req
-    .set("Cookie", cookie)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN);
-}
-
-function anonMutation(req: request.Test): request.Test {
-  return req.set("X-Requested-With", "fetch").set("Origin", ORIGIN);
-}
-
 async function createUserDirect(input: {
   email: string;
   password: string;
@@ -235,7 +205,7 @@ async function claimAs(
   amount = "3000.00",
   idemKey?: string,
 ): Promise<request.Response> {
-  const req = withCookie(request(app).post(`${API}/payments`), cookie);
+  const req = withCookie(request(app).post(`${API}/payments`), cookie, ORIGIN);
   if (idemKey) req.set("Idempotency-Key", idemKey);
   return req.send(paymentBody(proformaId, { amount }));
 }
@@ -247,6 +217,7 @@ async function approveAs(
   return withCookie(
     request(app).post(`${API}/payments/${paymentId}/approve`),
     cookie,
+    ORIGIN,
   ).send();
 }
 
@@ -305,11 +276,11 @@ beforeAll(async () => {
     })
   ).id;
 
-  adminCookie = await login(ADMIN_EMAIL, ADMIN_PASSWORD);
-  approverCookie = await login(APPROVER_EMAIL, APPROVER_PASSWORD);
-  exec1Cookie = await login(EXEC1_EMAIL, EXEC1_PASSWORD);
-  exec2Cookie = await login(EXEC2_EMAIL, EXEC2_PASSWORD);
-  managerCookie = await login(MANAGER_EMAIL, MANAGER_PASSWORD);
+  adminCookie = await login(app, ADMIN_EMAIL, ADMIN_PASSWORD, ORIGIN);
+  approverCookie = await login(app, APPROVER_EMAIL, APPROVER_PASSWORD, ORIGIN);
+  exec1Cookie = await login(app, EXEC1_EMAIL, EXEC1_PASSWORD, ORIGIN);
+  exec2Cookie = await login(app, EXEC2_EMAIL, EXEC2_PASSWORD, ORIGIN);
+  managerCookie = await login(app, MANAGER_EMAIL, MANAGER_PASSWORD, ORIGIN);
 });
 
 describe("Payments authentication", () => {
@@ -318,7 +289,7 @@ describe("Payments authentication", () => {
     expect(list.status).toBe(401);
     expect(list.body.error.code).toBe("UNAUTHENTICATED");
 
-    const create = await anonMutation(request(app).post(`${API}/payments`)).send({
+    const create = await anonMutation(request(app).post(`${API}/payments`), ORIGIN).send({
       proformaId: "x",
       amount: "10.00",
       mode: "UPI",
@@ -328,11 +299,13 @@ describe("Payments authentication", () => {
 
     const approve = await anonMutation(
       request(app).post(`${API}/payments/x/approve`),
+      ORIGIN,
     ).send();
     expect(approve.status).toBe(401);
 
     const reject = await anonMutation(
       request(app).post(`${API}/payments/x/reject`),
+      ORIGIN,
     ).send({ reason: "nope" });
     expect(reject.status).toBe(401);
   });
@@ -348,7 +321,7 @@ describe("POST /api/v1/payments (exec claim)", () => {
       total: "10000.00",
     });
 
-    const res = await withCookie(request(app).post(`${API}/payments`), exec1Cookie).send(
+    const res = await withCookie(request(app).post(`${API}/payments`), exec1Cookie, ORIGIN).send(
       paymentBody(proforma.id, {
         amount: "2500.5",
         reference: "  UTR123  ",
@@ -409,7 +382,7 @@ describe("POST /api/v1/payments (exec claim)", () => {
   it("stores an empty reference as null", async () => {
     const customerId = await createCustomerDirect(exec1Id);
     const proforma = await createProformaDirect({ customerId, createdBy: exec1Id });
-    const res = await withCookie(request(app).post(`${API}/payments`), exec1Cookie).send(
+    const res = await withCookie(request(app).post(`${API}/payments`), exec1Cookie, ORIGIN).send(
       paymentBody(proforma.id, { reference: "   " }),
     );
     expect(res.status).toBe(201);
@@ -420,7 +393,7 @@ describe("POST /api/v1/payments (exec claim)", () => {
     const customerId = await createCustomerDirect(approverId);
     const proforma = await createProformaDirect({ customerId, createdBy: approverId });
 
-    const res = await withCookie(request(app).post(`${API}/payments`), approverCookie).send(
+    const res = await withCookie(request(app).post(`${API}/payments`), approverCookie, ORIGIN).send(
       paymentBody(proforma.id, { amount: "100.00" }),
     );
     expect(res.status).toBe(201);
@@ -466,7 +439,7 @@ describe("POST /api/v1/payments (exec claim)", () => {
     ];
 
     for (const c of cases) {
-      const res = await withCookie(request(app).post(`${API}/payments`), exec1Cookie).send(
+      const res = await withCookie(request(app).post(`${API}/payments`), exec1Cookie, ORIGIN).send(
         c.body,
       );
       expect(res.status).toBe(400);
@@ -584,6 +557,7 @@ describe("GET /api/v1/payments", () => {
     const exec1List = await withCookie(
       request(app).get(`${API}/payments?limit=100`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(exec1List.status).toBe(200);
     const exec1Ids = exec1List.body.items.map((p: { id: string }) => p.id);
@@ -594,6 +568,7 @@ describe("GET /api/v1/payments", () => {
     const exec2List = await withCookie(
       request(app).get(`${API}/payments?limit=100`),
       exec2Cookie,
+      ORIGIN,
     );
     const exec2Ids = exec2List.body.items.map((p: { id: string }) => p.id);
     expect(exec2Ids).toContain(pExec2);
@@ -603,6 +578,7 @@ describe("GET /api/v1/payments", () => {
     const approverList = await withCookie(
       request(app).get(`${API}/payments?limit=100`),
       approverCookie,
+      ORIGIN,
     );
     const approverIds = approverList.body.items.map((p: { id: string }) => p.id);
     for (const id of [pExec1, pLink, pExec2]) expect(approverIds).toContain(id);
@@ -610,6 +586,7 @@ describe("GET /api/v1/payments", () => {
     const managerList = await withCookie(
       request(app).get(`${API}/payments?limit=100`),
       managerCookie,
+      ORIGIN,
     );
     const managerIds = managerList.body.items.map((p: { id: string }) => p.id);
     for (const id of [pExec1, pLink, pExec2]) expect(managerIds).toContain(id);
@@ -651,6 +628,7 @@ describe("GET /api/v1/payments", () => {
     const page1 = await withCookie(
       request(app).get(`${API}/payments?proformaId=${proforma.id}&limit=2`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(page1.status).toBe(200);
     expect(page1.body.items.map((p: { id: string }) => p.id)).toEqual([p3, p2]);
@@ -666,6 +644,7 @@ describe("GET /api/v1/payments", () => {
         `${API}/payments?proformaId=${proforma.id}&limit=2&cursor=${page1.body.nextCursor}`,
       ),
       exec1Cookie,
+      ORIGIN,
     );
     expect(page2.status).toBe(200);
     expect(page2.body.items.map((p: { id: string }) => p.id)).toEqual([p1]);
@@ -674,6 +653,7 @@ describe("GET /api/v1/payments", () => {
     const claimed = await withCookie(
       request(app).get(`${API}/payments?proformaId=${proforma.id}&status=CLAIMED`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(new Set(claimed.body.items.map((p: { id: string }) => p.id))).toEqual(
       new Set([p1, p3]),
@@ -682,6 +662,7 @@ describe("GET /api/v1/payments", () => {
     const byCustomer = await withCookie(
       request(app).get(`${API}/payments?customerId=${customerId}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(byCustomer.body.items).toHaveLength(3);
   });
@@ -690,6 +671,7 @@ describe("GET /api/v1/payments", () => {
     const unknown = await withCookie(
       request(app).get(`${API}/payments?foo=bar`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(unknown.status).toBe(400);
     expect(unknown.body.error.details.foo).toBeDefined();
@@ -697,6 +679,7 @@ describe("GET /api/v1/payments", () => {
     const badStatus = await withCookie(
       request(app).get(`${API}/payments?status=PENDING`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(badStatus.status).toBe(400);
     expect(badStatus.body.error.details.status).toBeDefined();
@@ -704,6 +687,7 @@ describe("GET /api/v1/payments", () => {
     const badCursor = await withCookie(
       request(app).get(`${API}/payments?cursor=%%%`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(badCursor.status).toBe(400);
     expect(badCursor.body.error.details.cursor).toBe("Invalid cursor");
@@ -712,6 +696,7 @@ describe("GET /api/v1/payments", () => {
       const res = await withCookie(
         request(app).get(`${API}/payments?limit=${limit}`),
         exec1Cookie,
+        ORIGIN,
       );
       expect(res.status).toBe(400);
       expect(res.body.error.details.limit).toBeDefined();
@@ -783,6 +768,7 @@ describe("POST /api/v1/payments/:id/approve", () => {
     const detail = await withCookie(
       request(app).get(`${API}/proformas/${proforma.id}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(detail.status).toBe(200);
     expect(detail.body.paid).toMatchObject({
@@ -796,6 +782,7 @@ describe("POST /api/v1/payments/:id/approve", () => {
     const customer = await withCookie(
       request(app).get(`${API}/customers/${customerId}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(customer.status).toBe(200);
     expect(customer.body.ledgerSummary).toMatchObject({
@@ -939,6 +926,7 @@ describe("POST /api/v1/payments/:id/reject", () => {
     const res = await withCookie(
       request(app).post(`${API}/payments/${claim.body.id}/reject`),
       exec1Cookie,
+      ORIGIN,
     ).send({ reason: "nope" });
     expect(res.status).toBe(403);
   });
@@ -952,6 +940,7 @@ describe("POST /api/v1/payments/:id/reject", () => {
       withCookie(
         request(app).post(`${API}/payments/${claim.body.id}/reject`),
         approverCookie,
+        ORIGIN,
       ).send(body);
 
     const missing = await reject({});
@@ -981,6 +970,7 @@ describe("POST /api/v1/payments/:id/reject", () => {
     const rejected = await withCookie(
       request(app).post(`${API}/payments/${claim.body.id}/reject`),
       approverCookie,
+      ORIGIN,
     ).send({ reason: "  UTR not found  " });
     expect(rejected.status).toBe(200);
     expect(Object.keys(rejected.body).sort()).toEqual(PAYMENT_KEYS);
@@ -1019,6 +1009,7 @@ describe("POST /api/v1/payments/:id/reject", () => {
     const detail = await withCookie(
       request(app).get(`${API}/proformas/${proforma.id}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(detail.body.paid).toMatchObject({
       approvedTotal: "0.00",
@@ -1034,6 +1025,7 @@ describe("POST /api/v1/payments/:id/reject", () => {
     const again = await withCookie(
       request(app).post(`${API}/payments/${claim.body.id}/reject`),
       approverCookie,
+      ORIGIN,
     ).send({ reason: "again" });
     expect(again.status).toBe(409);
 
@@ -1043,6 +1035,7 @@ describe("POST /api/v1/payments/:id/reject", () => {
     const missing = await withCookie(
       request(app).post(`${API}/payments/${newId()}/reject`),
       approverCookie,
+      ORIGIN,
     ).send({ reason: "missing" });
     expect(missing.status).toBe(404);
   });
@@ -1131,6 +1124,7 @@ describe("P3 hardening: reject still works on a cancelled proforma", () => {
     const res = await withCookie(
       request(app).post(`${API}/payments/${claimId}/reject`),
       approverCookie,
+      ORIGIN,
     ).send({ reason: "PI cancelled" });
     expect(res.status).toBe(200);
     expect(res.body.status).toBe("REJECTED");
@@ -1150,7 +1144,7 @@ describe("P14 hardening: paidOn cannot be in the future", () => {
     const customerId = await createCustomerDirect(exec1Id);
     const proforma = await createProformaDirect({ customerId, createdBy: exec1Id });
 
-    const future = await withCookie(request(app).post(`${API}/payments`), exec1Cookie).send(
+    const future = await withCookie(request(app).post(`${API}/payments`), exec1Cookie, ORIGIN).send(
       paymentBody(proforma.id, { paidOn: istDateOffset(1), amount: "100.00" }),
     );
     expect(future.status).toBe(400);
@@ -1158,7 +1152,7 @@ describe("P14 hardening: paidOn cannot be in the future", () => {
     expect(future.body.error.details.paidOn).toBe("paidOn cannot be in the future");
     expect(await prisma.payment.count({ where: { proformaId: proforma.id } })).toBe(0);
 
-    const today = await withCookie(request(app).post(`${API}/payments`), exec1Cookie).send(
+    const today = await withCookie(request(app).post(`${API}/payments`), exec1Cookie, ORIGIN).send(
       paymentBody(proforma.id, { paidOn: istDateOffset(0), amount: "100.00" }),
     );
     expect(today.status).toBe(201);
@@ -1175,6 +1169,7 @@ describe("P17 hardening: strict empty body on approve", () => {
     const approveEmpty = await withCookie(
       request(app).post(`${API}/payments/${claim1.body.id}/approve`),
       approverCookie,
+      ORIGIN,
     ).send({});
     expect(approveEmpty.status).toBe(200);
 
@@ -1183,6 +1178,7 @@ describe("P17 hardening: strict empty body on approve", () => {
     const extra = await withCookie(
       request(app).post(`${API}/payments/${claim2.body.id}/approve`),
       approverCookie,
+      ORIGIN,
     ).send({ extra: true });
     expect(extra.status).toBe(400);
     expect(extra.body.error.code).toBe("VALIDATION_ERROR");
@@ -1195,6 +1191,7 @@ describe("P17 hardening: strict empty body on approve", () => {
     const arrayBody = await withCookie(
       request(app).post(`${API}/payments/${claim2.body.id}/approve`),
       approverCookie,
+      ORIGIN,
     ).send([1]);
     expect(arrayBody.status).toBe(400);
     expect(arrayBody.body.error.code).toBe("VALIDATION_ERROR");
@@ -1202,6 +1199,7 @@ describe("P17 hardening: strict empty body on approve", () => {
     const noBody = await withCookie(
       request(app).post(`${API}/payments/${claim2.body.id}/approve`),
       approverCookie,
+      ORIGIN,
     ).send();
     expect(noBody.status).toBe(200);
   });

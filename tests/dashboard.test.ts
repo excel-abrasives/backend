@@ -8,6 +8,7 @@ import { newId } from "../src/lib/ulid.js";
 import { hashPassword } from "../src/services/auth.js";
 import { istDayRange } from "../src/routes/dashboard.js";
 import { resetDb } from "./db.js";
+import { withCookie, login } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:5173";
 const API = "/api/v1";
@@ -25,33 +26,6 @@ let dispatchCookie: string;
 let exec1Cookie: string;
 let exec2Cookie: string;
 let editorCookie: string;
-
-function extractCookie(res: request.Response, name: string): string | undefined {
-  const raw = res.headers["set-cookie"];
-  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  for (const c of cookies) {
-    if (c.startsWith(`${name}=`)) return c.split(";")[0];
-  }
-  return undefined;
-}
-
-async function login(email: string, password: string): Promise<string> {
-  const res = await request(app)
-    .post(`${API}/auth/login`)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN)
-    .send({ email, password });
-  expect(res.status).toBe(200);
-  return extractCookie(res, "ea_session")!;
-}
-
-function withCookie(req: request.Test, cookie: string): request.Test {
-  return req
-    .set("Cookie", cookie)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN);
-}
-
 async function createUser(input: {
   email: string;
   password: string;
@@ -226,12 +200,12 @@ beforeAll(async () => {
     name: "Editor",
   });
 
-  adminCookie = await login("dash-admin@test.local", "DashAdminPass123!");
-  managerCookie = await login("dash-manager@test.local", "DashManagerPass123!");
-  dispatchCookie = await login("dash-dispatch@test.local", "DashDispatchPass123!");
-  exec1Cookie = await login("dash-exec1@test.local", "DashExec1Pass123!");
-  exec2Cookie = await login("dash-exec2@test.local", "DashExec2Pass123!");
-  editorCookie = await login("dash-editor@test.local", "DashEditorPass123!");
+  adminCookie = await login(app, "dash-admin@test.local", "DashAdminPass123!", ORIGIN);
+  managerCookie = await login(app, "dash-manager@test.local", "DashManagerPass123!", ORIGIN);
+  dispatchCookie = await login(app, "dash-dispatch@test.local", "DashDispatchPass123!", ORIGIN);
+  exec1Cookie = await login(app, "dash-exec1@test.local", "DashExec1Pass123!", ORIGIN);
+  exec2Cookie = await login(app, "dash-exec2@test.local", "DashExec2Pass123!", ORIGIN);
+  editorCookie = await login(app, "dash-editor@test.local", "DashEditorPass123!", ORIGIN);
 
   const cust1 = await createCustomer(exec1Id);
   const cust2 = await createCustomer(exec2Id);
@@ -420,7 +394,7 @@ describe("GET /api/v1/dashboard", () => {
   });
 
   it("returns club-wide counts for ADMIN", async () => {
-    const res = await withCookie(request(app).get(`${API}/dashboard`), adminCookie);
+    const res = await withCookie(request(app).get(`${API}/dashboard`), adminCookie, ORIGIN);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       todayPis: 3,
@@ -433,7 +407,7 @@ describe("GET /api/v1/dashboard", () => {
   });
 
   it("returns view-all counts for MANAGER with proformas.view_all", async () => {
-    const res = await withCookie(request(app).get(`${API}/dashboard`), managerCookie);
+    const res = await withCookie(request(app).get(`${API}/dashboard`), managerCookie, ORIGIN);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       todayPis: 3,
@@ -446,7 +420,7 @@ describe("GET /api/v1/dashboard", () => {
   });
 
   it("returns dispatch-scoped counts for DISPATCH user", async () => {
-    const res = await withCookie(request(app).get(`${API}/dashboard`), dispatchCookie);
+    const res = await withCookie(request(app).get(`${API}/dashboard`), dispatchCookie, ORIGIN);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       todayPis: 3,
@@ -459,7 +433,7 @@ describe("GET /api/v1/dashboard", () => {
   });
 
   it("scopes everything to the caller for SALES_EXEC without view_all", async () => {
-    const res1 = await withCookie(request(app).get(`${API}/dashboard`), exec1Cookie);
+    const res1 = await withCookie(request(app).get(`${API}/dashboard`), exec1Cookie, ORIGIN);
     expect(res1.status).toBe(200);
     expect(res1.body).toEqual({
       todayPis: 2,
@@ -470,7 +444,7 @@ describe("GET /api/v1/dashboard", () => {
       myDrafts: 2,
     });
 
-    const res2 = await withCookie(request(app).get(`${API}/dashboard`), exec2Cookie);
+    const res2 = await withCookie(request(app).get(`${API}/dashboard`), exec2Cookie, ORIGIN);
     expect(res2.status).toBe(200);
     expect(res2.body).toEqual({
       todayPis: 1,
@@ -483,7 +457,7 @@ describe("GET /api/v1/dashboard", () => {
   });
 
   it("counts new enquiries for a caller with enquiries.manage", async () => {
-    const res = await withCookie(request(app).get(`${API}/dashboard`), editorCookie);
+    const res = await withCookie(request(app).get(`${API}/dashboard`), editorCookie, ORIGIN);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       todayPis: 0,
@@ -497,8 +471,8 @@ describe("GET /api/v1/dashboard", () => {
   });
 
   it("scopes PI, payment and visit counts by customer ownership rather than creator", async () => {
-    const before1 = await withCookie(request(app).get(`${API}/dashboard`), exec1Cookie);
-    const before2 = await withCookie(request(app).get(`${API}/dashboard`), exec2Cookie);
+    const before1 = await withCookie(request(app).get(`${API}/dashboard`), exec1Cookie, ORIGIN);
+    const before2 = await withCookie(request(app).get(`${API}/dashboard`), exec2Cookie, ORIGIN);
     expect([before1.status, before2.status]).toEqual([200, 200]);
 
     const customerId = await createCustomer(exec1Id);
@@ -522,8 +496,8 @@ describe("GET /api/v1/dashboard", () => {
       customerId,
     });
 
-    const after1 = await withCookie(request(app).get(`${API}/dashboard`), exec1Cookie);
-    const after2 = await withCookie(request(app).get(`${API}/dashboard`), exec2Cookie);
+    const after1 = await withCookie(request(app).get(`${API}/dashboard`), exec1Cookie, ORIGIN);
+    const after2 = await withCookie(request(app).get(`${API}/dashboard`), exec2Cookie, ORIGIN);
 
     expect(after1.body.todayPis - before1.body.todayPis).toBe(1);
     expect(after1.body.awaitingApproval - before1.body.awaitingApproval).toBe(1);

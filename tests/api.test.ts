@@ -7,6 +7,7 @@ import { hashPassword } from "../src/services/auth.js";
 import { newId } from "../src/lib/ulid.js";
 import { ALL_PERMISSIONS } from "../src/lib/permissions.js";
 import { resetDb } from "./db.js";
+import { extractCookie } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:5173";
 const ADMIN_EMAIL = "admin@test.local";
@@ -19,17 +20,6 @@ const EXEC_DEVICE = "device-test-1";
 let app: Express;
 let adminId: string;
 let execId: string;
-
-
-function extractCookie(res: request.Response, name: string): string | undefined {
-  const raw = res.headers["set-cookie"];
-  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  for (const c of cookies) {
-    if (c.startsWith(`${name}=`)) return c.split(";")[0];
-  }
-  return undefined;
-}
-
 async function portalLogin(): Promise<request.Response> {
   return request(app)
     .post("/api/v1/auth/login")

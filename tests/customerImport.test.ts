@@ -7,6 +7,7 @@ import { prisma } from "../src/db.js";
 import { newId } from "../src/lib/ulid.js";
 import { hashPassword } from "../src/services/auth.js";
 import { resetDb } from "./db.js";
+import { withCookie, login } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:5173";
 const API = "/api/v1";
@@ -29,33 +30,6 @@ let managerCookie: string;
 let execCookie: string;
 let existingCustomerId: string;
 let mixedBuffer: Buffer;
-
-function extractCookie(res: request.Response, name: string): string | undefined {
-  const raw = res.headers["set-cookie"];
-  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  for (const c of cookies) {
-    if (c.startsWith(`${name}=`)) return c.split(";")[0];
-  }
-  return undefined;
-}
-
-async function login(email: string, password: string): Promise<string> {
-  const res = await request(app)
-    .post(`${API}/auth/login`)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN)
-    .send({ email, password });
-  expect(res.status).toBe(200);
-  return extractCookie(res, "ea_session")!;
-}
-
-function withCookie(req: request.Test, cookie: string): request.Test {
-  return req
-    .set("Cookie", cookie)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN);
-}
-
 async function createUserDirect(input: {
   email: string;
   password: string;
@@ -98,6 +72,7 @@ function importUpload(
   let req = withCookie(
     request(target).post(`${API}/admin/import/customers`),
     cookie,
+    ORIGIN,
   );
   for (const [key, value] of Object.entries(fields)) req = req.field(key, value);
   const contentType = filename.endsWith(".csv")
@@ -166,9 +141,9 @@ beforeAll(async () => {
     isActive: false,
   });
 
-  adminCookie = await login(ADMIN_EMAIL, ADMIN_PASSWORD);
-  managerCookie = await login(MANAGER_EMAIL, MANAGER_PASSWORD);
-  execCookie = await login(EXEC_EMAIL, EXEC_PASSWORD);
+  adminCookie = await login(app, ADMIN_EMAIL, ADMIN_PASSWORD, ORIGIN);
+  managerCookie = await login(app, MANAGER_EMAIL, MANAGER_PASSWORD, ORIGIN);
+  execCookie = await login(app, EXEC_EMAIL, EXEC_PASSWORD, ORIGIN);
 
   mixedBuffer = await makeXlsx(mixedXlsxRows());
 

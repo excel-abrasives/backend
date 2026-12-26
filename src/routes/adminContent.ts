@@ -1,4 +1,4 @@
-import { Router, type Request } from "express";
+import { Router } from "express";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
@@ -8,32 +8,8 @@ import { newId } from "../lib/ulid.js";
 import { deriveUniqueSlug, withDerivedSlugRetry } from "../lib/slug.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
-import { audit } from "../services/audit.js";
-
-const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
-function slugField(max: number) {
-  return z
-    .string()
-    .trim()
-    .min(1)
-    .max(max)
-    .regex(SLUG_RE, "Invalid slug");
-}
-
-function nullableString(max: number) {
-  return z.string().max(max).nullable().optional();
-}
-
-function auditBase(req: Request) {
-  const auth = req.auth!;
-  return {
-    actorId: auth.user.id,
-    actorName: auth.user.name,
-    actorRole: auth.user.role,
-    ip: req.ip ?? null,
-  };
-}
+import { audit, auditActor } from "../services/audit.js";
+import { nullableString, slugField, upsertRedirect } from "./adminShared.js";
 
 const pageCreateSchema = z
   .object({
@@ -139,19 +115,6 @@ function serializeRedirect(row: {
   };
 }
 
-async function upsertRedirect(
-  tx: Prisma.TransactionClient,
-  fromPath: string,
-  toPath: string,
-  statusCode = 301,
-) {
-  await tx.redirect.upsert({
-    where: { fromPath },
-    create: { id: newId(), fromPath, toPath, statusCode },
-    update: { toPath, statusCode },
-  });
-}
-
 export function createAdminContentRouter(): Router {
   const router = Router();
   router.use(authenticate(), requirePermission("products.manage"));
@@ -191,7 +154,7 @@ export function createAdminContentRouter(): Router {
           });
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "page.created",
               entityType: "page",
               entityId: id,
@@ -235,7 +198,7 @@ export function createAdminContentRouter(): Router {
 
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "page.updated",
             entityType: "page",
             entityId: id,
@@ -268,7 +231,7 @@ export function createAdminContentRouter(): Router {
         await tx.page.delete({ where: { id } });
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "page.deleted",
             entityType: "page",
             entityId: id,
@@ -312,7 +275,7 @@ export function createAdminContentRouter(): Router {
         });
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "redirect.created",
             entityType: "redirect",
             entityId: id,
@@ -349,7 +312,7 @@ export function createAdminContentRouter(): Router {
 
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "redirect.updated",
             entityType: "redirect",
             entityId: id,
@@ -381,7 +344,7 @@ export function createAdminContentRouter(): Router {
         await tx.redirect.delete({ where: { id } });
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "redirect.deleted",
             entityType: "redirect",
             entityId: id,

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { Router, type Request } from "express";
+import { Router } from "express";
 import { z } from "zod";
 import type { Prisma, User } from "@prisma/client";
 import { prisma } from "../db.js";
@@ -14,7 +14,7 @@ import {
 import { newId } from "../lib/ulid.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
-import { audit } from "../services/audit.js";
+import { audit, auditActor } from "../services/audit.js";
 import { hashPassword, serializeUser } from "../services/auth.js";
 
 const ROLES = ["ADMIN", "EDITOR", "SALES_EXEC", "DISPATCH", "MANAGER"] as const;
@@ -85,16 +85,6 @@ function generateTemporaryPassword(): string {
   return randomBytes(12).toString("base64url");
 }
 
-function auditBase(req: Request) {
-  const auth = req.auth!;
-  return {
-    actorId: auth.user.id,
-    actorName: auth.user.name,
-    actorRole: auth.user.role,
-    ip: req.ip ?? null,
-  };
-}
-
 export function createUsersRouter(): Router {
   const router = Router();
   router.use(authenticate(), requirePermission("users.manage"));
@@ -143,7 +133,7 @@ export function createUsersRouter(): Router {
 
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "user.created",
             entityType: "user",
             entityId: id,
@@ -234,7 +224,7 @@ export function createUsersRouter(): Router {
         if (permissionsChanged) {
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "user.permission_changed",
               entityType: "user",
               entityId: target.id,
@@ -257,7 +247,7 @@ export function createUsersRouter(): Router {
           });
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "user.deactivated",
               entityType: "user",
               entityId: target.id,
@@ -275,7 +265,7 @@ export function createUsersRouter(): Router {
         if (profileChanged) {
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "user.updated",
               entityType: "user",
               entityId: target.id,
@@ -367,7 +357,7 @@ export function createUsersRouter(): Router {
 
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "user.deleted",
             entityType: "user",
             entityId: id,
@@ -414,7 +404,7 @@ export function createUsersRouter(): Router {
 
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "user.password_reset",
             entityType: "user",
             entityId: id,

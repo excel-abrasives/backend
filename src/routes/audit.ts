@@ -3,28 +3,11 @@ import { z } from "zod";
 import type { AuditLog, Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
+import { DAY_MS, isValidDateOnly, parseUtcDay } from "../lib/dates.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import { parseOrThrow } from "../middleware/validate.js";
 
-export function isValidDateOnly(value: string): boolean {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  if (!match) return false;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  return (
-    date.getUTCFullYear() === year &&
-    date.getUTCMonth() === month - 1 &&
-    date.getUTCDate() === day
-  );
-}
-
-export function parseUtcDay(value: string): Date {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  if (!match) throw new Error("Invalid date-only value");
-  return new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
-}
+export { isValidDateOnly, parseUtcDay };
 
 const listQuerySchema = z
   .object({
@@ -96,7 +79,7 @@ export function createAuditLogRouter(): Router {
         if (query.from !== undefined) range.gte = parseUtcDay(query.from);
         if (query.to !== undefined) {
           const to = parseUtcDay(query.to);
-          range.lt = new Date(to.getTime() + 24 * 60 * 60 * 1000);
+          range.lt = new Date(to.getTime() + DAY_MS);
         }
         and.push({ createdAt: range });
       }

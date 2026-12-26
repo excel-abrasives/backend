@@ -1,3 +1,4 @@
+import type { Request } from "express";
 import { prisma } from "../db.js";
 import { newId } from "../lib/ulid.js";
 
@@ -10,6 +11,16 @@ export interface AuditInput {
   entityId?: string | null;
   meta?: Record<string, unknown> | null;
   ip?: string | null;
+}
+
+export function auditActor(req: Request) {
+  const auth = req.auth!;
+  return {
+    actorId: auth.user.id,
+    actorName: auth.user.name,
+    actorRole: auth.user.role,
+    ip: req.ip ?? null,
+  };
 }
 
 /**

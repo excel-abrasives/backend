@@ -1,7 +1,5 @@
 import type { Prisma } from "@prisma/client";
 import type {
-  ProductImage,
-  ProductVariant,
   VariantSpecGroup,
   VariantSpecRow,
   VariantSpecTable,
@@ -216,6 +214,3 @@ export function serializeSpecTable(table: VariantSpecTable) {
     sortIndex: table.sortIndex,
   };
 }
-
-/** Re-export types used by routes that build nested creates. */
-export type { ProductImage, ProductVariant };

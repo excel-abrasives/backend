@@ -5,10 +5,14 @@ import { prisma } from "../db.js";
 import { forbidden, notFound, validationError } from "../lib/errors.js";
 import { param } from "../lib/http.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
-import { validateDecimalInput, type DecimalInputOptions } from "../lib/money.js";
 import { newId } from "../lib/ulid.js";
 import { isValidMobile, normalizeMobile } from "../lib/mobile.js";
 import { escapeLike } from "../lib/search.js";
+import {
+  emptyToNull,
+  optionalNullableDecimal,
+  optionalNullableText,
+} from "../lib/zodFields.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import {
   canAssignCustomers,
@@ -18,7 +22,7 @@ import {
 } from "../lib/scope.js";
 import { withIdempotency } from "../middleware/idempotency.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
-import { audit } from "../services/audit.js";
+import { audit, auditActor } from "../services/audit.js";
 import {
   assertAssignableExec,
   customerInclude,
@@ -30,16 +34,6 @@ import {
 import { customerLedgerEntries, customerLedgerSummary } from "../services/ledger.js";
 
 const DISPATCH_RULES = ["FULL", "ADVANCE", "CREDIT"] as const;
-
-function emptyToNull(value: unknown): unknown {
-  if (typeof value === "string" && value.trim() === "") return null;
-  return value;
-}
-
-function optionalNullableText(max?: number) {
-  const base = max !== undefined ? z.string().trim().max(max) : z.string().trim();
-  return z.preprocess(emptyToNull, base.nullable().optional());
-}
 
 function optionalNullableEmail() {
   return z.preprocess(
@@ -53,20 +47,6 @@ function optionalNullableId() {
     emptyToNull,
     z.string().trim().min(1).nullable().optional(),
   );
-}
-
-function optionalNullableDecimal(options: DecimalInputOptions) {
-  const decimal = z
-    .union([z.string(), z.number()])
-    .transform((value, ctx) => {
-      const result = validateDecimalInput(value, options);
-      if (!result.ok) {
-        ctx.addIssue({ code: "custom", message: result.message });
-        return z.NEVER;
-      }
-      return result.value;
-    });
-  return z.preprocess(emptyToNull, decimal.nullable().optional());
 }
 
 const optionalNullableCreditDays = z.preprocess(
@@ -312,16 +292,6 @@ const MUTABLE_FIELDS = [
   "isActive",
 ] as const satisfies readonly (keyof CustomerResponse)[];
 
-function auditBase(req: Request) {
-  const auth = req.auth!;
-  return {
-    actorId: auth.user.id,
-    actorName: auth.user.name,
-    actorRole: auth.user.role,
-    ip: req.ip ?? null,
-  };
-}
-
 function scopedCustomerWhereReq(req: Request, id: string): Prisma.CustomerWhereInput {
   return scopedCustomerWhere(req.auth!, id);
 }
@@ -476,7 +446,7 @@ export function createCustomersRouter(): Router {
           );
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "customer.created",
               entityType: "customer",
               entityId: created.id,
@@ -711,7 +681,7 @@ export function createCustomersRouter(): Router {
         if (ownerChanged) {
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "customer.owner_changed",
               entityType: "customer",
               entityId: target.id,
@@ -735,7 +705,7 @@ export function createCustomersRouter(): Router {
         if (Object.keys(after).length > 0) {
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "customer.updated",
               entityType: "customer",
               entityId: target.id,

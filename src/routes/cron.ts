@@ -1,19 +1,19 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { Router, type NextFunction, type Request, type RequestHandler, type Response } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
 import { Prisma } from "@prisma/client";
 import { config } from "../config.js";
 import { prisma } from "../db.js";
 import { unauthenticated } from "../lib/errors.js";
+import { DAY_MS, istDayRange } from "../lib/dates.js";
 import { formatMoney } from "../lib/money.js";
-import { istDayRange } from "./dashboard.js";
 import type { AppLimiters } from "../middleware/rateLimit.js";
+import { passThrough } from "../middleware/upload.js";
 import { audit } from "../services/audit.js";
 import { sendDigestEmail, type DigestCounts } from "../services/email.js";
 import { createNotifications } from "../services/notifications.js";
 import { computeDispatchState, computePaid } from "../services/proformas.js";
 import { deleteFile, listFiles } from "../services/storage.js";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 const STALE_DRAFT_DAYS = 30;
 
 /** Constant-time comparison of the x-cron-secret header against the configured secret. */
@@ -141,8 +141,6 @@ async function clubCounts(now: Date): Promise<DigestCounts> {
     overdue: overdue.length,
   };
 }
-
-const passThrough: RequestHandler = (_req, _res, next) => next();
 
 export function createCronRouter(limiters: AppLimiters | null = null): Router {
   const router = Router();

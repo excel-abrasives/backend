@@ -1,4 +1,4 @@
-import { Router, type Request } from "express";
+import { Router } from "express";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
@@ -10,7 +10,7 @@ import { deriveUniqueSlug, withDerivedSlugRetry } from "../lib/slug.js";
 import { escapeLike } from "../lib/search.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
-import { audit } from "../services/audit.js";
+import { audit, auditActor } from "../services/audit.js";
 import {
   productDetailInclude,
   serializeAdminProductDetail,
@@ -22,31 +22,7 @@ import {
   variantDetailInclude,
 } from "../services/catalogue.js";
 import { scheduleRevalidate } from "../services/revalidate.js";
-
-const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
-function slugField(max: number) {
-  return z
-    .string()
-    .trim()
-    .min(1)
-    .max(max)
-    .regex(SLUG_RE, "Invalid slug");
-}
-
-function nullableString(max: number) {
-  return z.string().max(max).nullable().optional();
-}
-
-function auditBase(req: Request) {
-  const auth = req.auth!;
-  return {
-    actorId: auth.user.id,
-    actorName: auth.user.name,
-    actorRole: auth.user.role,
-    ip: req.ip ?? null,
-  };
-}
+import { nullableString, slugField, upsertRedirect } from "./adminShared.js";
 
 // ------------------------------------------------------------------ schemas
 
@@ -299,19 +275,6 @@ async function assertProductsExist(tx: Prisma.TransactionClient, productIds: str
   return unique;
 }
 
-async function upsertRedirect(
-  tx: Prisma.TransactionClient,
-  fromPath: string,
-  toPath: string,
-  statusCode = 301,
-) {
-  await tx.redirect.upsert({
-    where: { fromPath },
-    create: { id: newId(), fromPath, toPath, statusCode },
-    update: { toPath, statusCode },
-  });
-}
-
 function serializeCategory(row: {
   id: string;
   slug: string;
@@ -528,7 +491,7 @@ export function createAdminCatalogueRouter(): Router {
 
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "product.created",
               entityType: "product",
               entityId: productId,
@@ -642,7 +605,7 @@ export function createAdminCatalogueRouter(): Router {
 
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "product.updated",
             entityType: "product",
             entityId: id,
@@ -685,7 +648,7 @@ export function createAdminCatalogueRouter(): Router {
         await tx.product.delete({ where: { id } });
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "product.deleted",
             entityType: "product",
             entityId: id,
@@ -761,7 +724,7 @@ export function createAdminCatalogueRouter(): Router {
 
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "variant.created",
               entityType: "variant",
               entityId: variantId,
@@ -809,7 +772,7 @@ export function createAdminCatalogueRouter(): Router {
 
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "variant.updated",
             entityType: "variant",
             entityId: id,
@@ -852,7 +815,7 @@ export function createAdminCatalogueRouter(): Router {
         await tx.productVariant.delete({ where: { id } });
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "variant.deleted",
             entityType: "variant",
             entityId: id,
@@ -908,7 +871,7 @@ export function createAdminCatalogueRouter(): Router {
 
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "variant.updated",
               entityType: "variant",
               entityId: variantId,
@@ -953,7 +916,7 @@ export function createAdminCatalogueRouter(): Router {
 
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "variant.updated",
             entityType: "variant",
             entityId: existing.variantId,
@@ -990,7 +953,7 @@ export function createAdminCatalogueRouter(): Router {
         await tx.variantSpecGroup.delete({ where: { id } });
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "variant.updated",
             entityType: "variant",
             entityId: existing.variantId,
@@ -1037,7 +1000,7 @@ export function createAdminCatalogueRouter(): Router {
 
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "variant.updated",
               entityType: "variant",
               entityId: group.variantId,
@@ -1087,7 +1050,7 @@ export function createAdminCatalogueRouter(): Router {
 
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "variant.updated",
             entityType: "variant",
             entityId: existing.group.variantId,
@@ -1128,7 +1091,7 @@ export function createAdminCatalogueRouter(): Router {
         await tx.variantSpecRow.delete({ where: { id } });
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "variant.updated",
             entityType: "variant",
             entityId: existing.group.variantId,
@@ -1180,7 +1143,7 @@ export function createAdminCatalogueRouter(): Router {
 
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "variant.updated",
               entityType: "variant",
               entityId: variantId,
@@ -1225,7 +1188,7 @@ export function createAdminCatalogueRouter(): Router {
 
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "variant.updated",
             entityType: "variant",
             entityId: existing.variantId,
@@ -1259,7 +1222,7 @@ export function createAdminCatalogueRouter(): Router {
         await tx.variantSpecTable.delete({ where: { id } });
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "variant.updated",
             entityType: "variant",
             entityId: existing.variantId,
@@ -1313,7 +1276,7 @@ export function createAdminCatalogueRouter(): Router {
           });
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "category.created",
               entityType: "category",
               entityId: id,
@@ -1361,7 +1324,7 @@ export function createAdminCatalogueRouter(): Router {
 
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "category.updated",
             entityType: "category",
             entityId: id,
@@ -1398,7 +1361,7 @@ export function createAdminCatalogueRouter(): Router {
         await tx.category.delete({ where: { id } });
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "category.deleted",
             entityType: "category",
             entityId: id,
@@ -1452,7 +1415,7 @@ export function createAdminCatalogueRouter(): Router {
           });
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "industry.created",
               entityType: "industry",
               entityId: id,
@@ -1505,7 +1468,7 @@ export function createAdminCatalogueRouter(): Router {
 
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "industry.updated",
             entityType: "industry",
             entityId: id,
@@ -1538,7 +1501,7 @@ export function createAdminCatalogueRouter(): Router {
         await tx.industry.delete({ where: { id } });
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "industry.deleted",
             entityType: "industry",
             entityId: id,

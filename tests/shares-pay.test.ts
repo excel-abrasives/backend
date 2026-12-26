@@ -10,6 +10,7 @@ import { hashPassword } from "../src/services/auth.js";
 import { buildUpiUri } from "../src/services/upi.js";
 import { sendProformaEmail, type ProformaEmailInput } from "../src/services/email.js";
 import { resetDb } from "./db.js";
+import { withCookie, login } from "./helpers.ts";
 
 vi.mock("../src/services/email.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/services/email.js")>();
@@ -39,33 +40,6 @@ let productId: string;
 let variantId: string;
 let customerId: string;
 let customerName: string;
-
-function extractCookie(res: request.Response, name: string): string | undefined {
-  const raw = res.headers["set-cookie"];
-  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  for (const c of cookies) {
-    if (c.startsWith(`${name}=`)) return c.split(";")[0];
-  }
-  return undefined;
-}
-
-async function login(email: string, password: string): Promise<string> {
-  const res = await request(app)
-    .post(`${API}/auth/login`)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN)
-    .send({ email, password });
-  expect(res.status).toBe(200);
-  return extractCookie(res, "ea_session")!;
-}
-
-function withCookie(req: request.Test, cookie: string): request.Test {
-  return req
-    .set("Cookie", cookie)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN);
-}
-
 async function createUserDirect(input: {
   email: string;
   password: string;
@@ -91,7 +65,7 @@ async function createUserDirect(input: {
 }
 
 async function createIssuedProforma(cookie: string): Promise<request.Response> {
-  const draft = await withCookie(request(app).post(`${API}/proformas`), cookie).send({
+  const draft = await withCookie(request(app).post(`${API}/proformas`), cookie, ORIGIN).send({
     customerId,
     dispatchRule: "ADVANCE",
     requiredAdvancePct: 50,
@@ -114,13 +88,14 @@ async function createIssuedProforma(cookie: string): Promise<request.Response> {
   const issued = await withCookie(
     request(app).post(`${API}/proformas/${draft.body.id}/issue`),
     cookie,
+    ORIGIN,
   ).send();
   expect(issued.status).toBe(200);
   return issued;
 }
 
 async function createDraftProforma(cookie: string): Promise<request.Response> {
-  return withCookie(request(app).post(`${API}/proformas`), cookie).send({
+  return withCookie(request(app).post(`${API}/proformas`), cookie, ORIGIN).send({
     customerId,
     dispatchRule: "FULL",
     items: [
@@ -196,8 +171,8 @@ beforeAll(async () => {
     name: "Exec Two",
   });
 
-  exec1Cookie = await login(EXEC1_EMAIL, EXEC1_PASSWORD);
-  exec2Cookie = await login(EXEC2_EMAIL, EXEC2_PASSWORD);
+  exec1Cookie = await login(app, EXEC1_EMAIL, EXEC1_PASSWORD, ORIGIN);
+  exec2Cookie = await login(app, EXEC2_EMAIL, EXEC2_PASSWORD, ORIGIN);
 
   await prisma.setting.create({
     data: {
@@ -385,6 +360,7 @@ describe("GET /api/v1/public/pay/:shareToken", () => {
     const cancelled = await withCookie(
       request(app).post(`${API}/proformas/${issued.body.id}/cancel`),
       exec1Cookie,
+      ORIGIN,
     ).send({ reason: "Client cancelled" });
     expect(cancelled.status).toBe(200);
 
@@ -527,6 +503,7 @@ describe("POST /api/v1/public/pay/:shareToken/claims", () => {
     await withCookie(
       request(app).post(`${API}/proformas/${issued.body.id}/cancel`),
       exec1Cookie,
+      ORIGIN,
     ).send({});
     const res = await request(app)
       .post(`${API}/public/pay/${issued.body.shareToken}/claims`)
@@ -701,6 +678,7 @@ describe("GET /api/v1/public/pay/:shareToken/pi", () => {
     await withCookie(
       request(app).post(`${API}/proformas/${issued.body.id}/cancel`),
       exec1Cookie,
+      ORIGIN,
     ).send({ reason: "Client cancelled" });
     const res = await request(app).get(
       `${API}/public/pay/${issued.body.shareToken}/pi`,
@@ -718,6 +696,7 @@ describe("POST /api/v1/proformas/:id/shares", () => {
     const res = await withCookie(
       request(app).post(`${API}/proformas/${id}/shares`),
       exec1Cookie,
+      ORIGIN,
     ).send({ channel: "WHATSAPP", recipient: "+919990000001", shareSheet: true });
     expect(res.status).toBe(201);
     expect(res.body).toMatchObject({
@@ -749,6 +728,7 @@ describe("POST /api/v1/proformas/:id/shares", () => {
     const detail = await withCookie(
       request(app).get(`${API}/proformas/${id}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(detail.status).toBe(200);
     expect(detail.body.shares).toEqual([
@@ -768,6 +748,7 @@ describe("POST /api/v1/proformas/:id/shares", () => {
     const res = await withCookie(
       request(app).post(`${API}/proformas/${issued.body.id}/shares`),
       exec1Cookie,
+      ORIGIN,
     ).send({ channel: "WHATSAPP", recipient: "+919990000002" });
     expect(res.status).toBe(201);
     expect(res.body.meta).toEqual({});
@@ -784,6 +765,7 @@ describe("POST /api/v1/proformas/:id/shares", () => {
     const res = await withCookie(
       request(app).post(`${API}/proformas/${id}/shares`),
       exec1Cookie,
+      ORIGIN,
     ).send({ channel: "EMAIL", recipient: "buyer@example.com" });
     expect(res.status).toBe(201);
     expect(res.body.meta).toEqual({ emailSent: true });
@@ -825,6 +807,7 @@ describe("POST /api/v1/proformas/:id/shares", () => {
       const res = await withCookie(
         request(app).post(`${API}/proformas/${issued.body.id}/shares`),
         exec1Cookie,
+        ORIGIN,
       ).send({ channel: "EMAIL", recipient: "buyer@example.com" });
       expect(res.status).toBe(201);
       expect(res.body.meta).toEqual({ emailSent: true });
@@ -846,6 +829,7 @@ describe("POST /api/v1/proformas/:id/shares", () => {
     const res = await withCookie(
       request(app).post(`${API}/proformas/${issued.body.id}/shares`),
       exec1Cookie,
+      ORIGIN,
     ).send({ channel: "EMAIL", recipient: "buyer@example.com" });
     expect(res.status).toBe(201);
     expect(res.body.meta).toEqual({ emailSent: false });
@@ -859,6 +843,7 @@ describe("POST /api/v1/proformas/:id/shares", () => {
     const res = await withCookie(
       request(app).post(`${API}/proformas/${draft.body.id}/shares`),
       exec1Cookie,
+      ORIGIN,
     ).send({ channel: "WHATSAPP", recipient: "+919990000003" });
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe("CONFLICT");
@@ -869,10 +854,12 @@ describe("POST /api/v1/proformas/:id/shares", () => {
     await withCookie(
       request(app).post(`${API}/proformas/${issued.body.id}/cancel`),
       exec1Cookie,
+      ORIGIN,
     ).send({});
     const res = await withCookie(
       request(app).post(`${API}/proformas/${issued.body.id}/shares`),
       exec1Cookie,
+      ORIGIN,
     ).send({ channel: "WHATSAPP", recipient: "+919990000004" });
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe("CONFLICT");
@@ -885,6 +872,7 @@ describe("POST /api/v1/proformas/:id/shares", () => {
     const outOfScope = await withCookie(
       request(app).post(`${API}/proformas/${id}/shares`),
       exec2Cookie,
+      ORIGIN,
     ).send({ channel: "WHATSAPP", recipient: "+919990000005" });
     expect(outOfScope.status).toBe(404);
     expect(outOfScope.body.error.code).toBe("NOT_FOUND");
@@ -892,6 +880,7 @@ describe("POST /api/v1/proformas/:id/shares", () => {
     const unknownField = await withCookie(
       request(app).post(`${API}/proformas/${id}/shares`),
       exec1Cookie,
+      ORIGIN,
     ).send({ channel: "WHATSAPP", recipient: "x", extra: true });
     expect(unknownField.status).toBe(400);
     expect(unknownField.body.error.code).toBe("VALIDATION_ERROR");
@@ -899,6 +888,7 @@ describe("POST /api/v1/proformas/:id/shares", () => {
     const emptyRecipient = await withCookie(
       request(app).post(`${API}/proformas/${id}/shares`),
       exec1Cookie,
+      ORIGIN,
     ).send({ channel: "WHATSAPP", recipient: "   " });
     expect(emptyRecipient.status).toBe(400);
     expect(emptyRecipient.body.error.code).toBe("VALIDATION_ERROR");

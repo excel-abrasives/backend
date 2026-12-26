@@ -1,7 +1,8 @@
-import { Router, type Request } from "express";
+import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../db.js";
 import { notFound, validationError } from "../lib/errors.js";
+import { DAY_MS, isValidDateOnly, parseUtcDay } from "../lib/dates.js";
 import { formatMoney, formatMoneyNullable } from "../lib/money.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import {
@@ -13,12 +14,9 @@ import {
 } from "../lib/scope.js";
 import type { AuthContext } from "../types.js";
 import { parseOrThrow } from "../middleware/validate.js";
-import { audit } from "../services/audit.js";
+import { audit, auditActor } from "../services/audit.js";
 import { buildCsv, isExportResource, type ExportResource } from "../services/exports.js";
 import { formatQty } from "../services/proformas.js";
-import { isValidDateOnly, parseUtcDay } from "./audit.js";
-
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 const querySchema = z
   .object({
@@ -314,16 +312,6 @@ async function buildRows(
   }
 }
 
-function auditBase(req: Request) {
-  const auth = req.auth!;
-  return {
-    actorId: auth.user.id,
-    actorName: auth.user.name,
-    actorRole: auth.user.role,
-    ip: req.ip ?? null,
-  };
-}
-
 export function createExportsRouter(): Router {
   const router = Router();
   router.use(authenticate());
@@ -350,7 +338,7 @@ export function createExportsRouter(): Router {
       const csv = buildCsv(HEADERS[resource], rows);
 
       await audit({
-        ...auditBase(req),
+        ...auditActor(req),
         action: `export.${resource}`,
         entityType: "export",
         entityId: null,

@@ -139,17 +139,6 @@ export async function loginPortal(input: {
   return { token, user: serializeUser(updated), permissions };
 }
 
-export async function getSessionAuth(token: string) {
-  const session = await prisma.session.findUnique({
-    where: { tokenHash: hashToken(token) },
-    include: { user: true },
-  });
-  if (!session || session.revokedAt || session.expiresAt <= new Date() || !session.user.isActive) {
-    return null;
-  }
-  return session;
-}
-
 export async function revokeSessionByToken(token: string): Promise<void> {
   await prisma.session.updateMany({
     where: { tokenHash: hashToken(token), revokedAt: null },

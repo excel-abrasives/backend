@@ -11,6 +11,7 @@ import { hashPassword } from "../src/services/auth.js";
 import { newId } from "../src/lib/ulid.js";
 import { deleteFile } from "../src/services/storage.js";
 import { resetDb } from "./db.js";
+import { login } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:5173";
 const ADMIN_EMAIL = "upload-admin@test.local";
@@ -33,26 +34,6 @@ let app: Express;
 let adminCookie: string;
 let execCookie: string;
 const uploadedKeys: string[] = [];
-
-function extractCookie(res: request.Response, name: string): string | undefined {
-  const raw = res.headers["set-cookie"];
-  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  for (const c of cookies) {
-    if (c.startsWith(`${name}=`)) return c.split(";")[0];
-  }
-  return undefined;
-}
-
-async function login(email: string, password: string): Promise<string> {
-  const res = await request(app)
-    .post("/api/v1/auth/login")
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN)
-    .send({ email, password });
-  expect(res.status).toBe(200);
-  return extractCookie(res, "ea_session")!;
-}
-
 function upload(cookie: string, buffer: Buffer, filename: string, contentType: string) {
   return request(app)
     .post("/api/v1/admin/uploads/images")
@@ -92,8 +73,8 @@ beforeAll(async () => {
     },
   });
 
-  adminCookie = await login(ADMIN_EMAIL, ADMIN_PASSWORD);
-  execCookie = await login(EXEC_EMAIL, EXEC_PASSWORD);
+  adminCookie = await login(app, ADMIN_EMAIL, ADMIN_PASSWORD, ORIGIN);
+  execCookie = await login(app, EXEC_EMAIL, EXEC_PASSWORD, ORIGIN);
 });
 
 afterAll(async () => {

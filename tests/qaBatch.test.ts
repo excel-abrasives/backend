@@ -7,6 +7,7 @@ import { prisma } from "../src/db.js";
 import { newId } from "../src/lib/ulid.js";
 import { hashPassword, signAccessToken } from "../src/services/auth.js";
 import { resetDb } from "./db.js";
+import { withCookie, login } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:5173";
 const API = "/api/v1";
@@ -17,33 +18,6 @@ let adminId: string;
 let adminCookie: string;
 let categoryId: string;
 let productId: string;
-
-function extractCookie(res: request.Response, name: string): string | undefined {
-  const raw = res.headers["set-cookie"];
-  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  for (const c of cookies) {
-    if (c.startsWith(`${name}=`)) return c.split(";")[0];
-  }
-  return undefined;
-}
-
-async function login(email: string, password: string): Promise<string> {
-  const res = await request(app)
-    .post(`${API}/auth/login`)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN)
-    .send({ email, password });
-  expect(res.status).toBe(200);
-  return extractCookie(res, "ea_session")!;
-}
-
-function withCookie(req: request.Test, cookie: string): request.Test {
-  return req
-    .set("Cookie", cookie)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN);
-}
-
 async function createUser(input: {
   email: string;
   phone?: string | null;
@@ -78,7 +52,7 @@ beforeAll(async () => {
     permissions: [],
   });
   adminId = admin.id;
-  adminCookie = await login("qa-admin@test.local", PASS);
+  adminCookie = await login(app, "qa-admin@test.local", PASS, ORIGIN);
 
   categoryId = newId();
   await prisma.category.create({
@@ -124,7 +98,7 @@ describe("BE-03 mustChangePassword enforcement + same-password change (D-56)", (
       permissions: ["sales.work"],
       mustChangePassword: true,
     });
-    const cookie = await login("qa-temp@test.local", PASS);
+    const cookie = await login(app, "qa-temp@test.local", PASS, ORIGIN);
 
     const me = await request(app).get(`${API}/auth/me`).set("Cookie", cookie);
     expect(me.status).toBe(200);
@@ -136,6 +110,7 @@ describe("BE-03 mustChangePassword enforcement + same-password change (D-56)", (
     const blockedCookie = await withCookie(
       request(app).get(`${API}/notifications`),
       cookie,
+      ORIGIN,
     );
     expect(blockedCookie.status).toBe(403);
     expect(blockedCookie.body.error.code).toBe("PASSWORD_CHANGE_REQUIRED");
@@ -152,14 +127,16 @@ describe("BE-03 mustChangePassword enforcement + same-password change (D-56)", (
     const logout = await withCookie(
       request(app).post(`${API}/auth/logout`),
       cookie,
+      ORIGIN,
     ).send();
     expect(logout.status).toBe(204);
 
     // Same password → 400 with field detail.
-    const loginAgain = await login("qa-temp@test.local", PASS);
+    const loginAgain = await login(app, "qa-temp@test.local", PASS, ORIGIN);
     const same = await withCookie(
       request(app).post(`${API}/auth/change-password`),
       loginAgain,
+      ORIGIN,
     ).send({ currentPassword: PASS, newPassword: PASS });
     expect(same.status).toBe(400);
     expect(same.body.error.code).toBe("VALIDATION_ERROR");
@@ -170,12 +147,14 @@ describe("BE-03 mustChangePassword enforcement + same-password change (D-56)", (
     const changed = await withCookie(
       request(app).post(`${API}/auth/change-password`),
       loginAgain,
+      ORIGIN,
     ).send({ currentPassword: PASS, newPassword: "QaBatchNewPass123!" });
     expect(changed.status).toBe(204);
 
     const allowed = await withCookie(
       request(app).get(`${API}/notifications`),
       loginAgain,
+      ORIGIN,
     );
     expect(allowed.status).toBe(200);
   });
@@ -185,7 +164,7 @@ describe("BE-04 derived-slug concurrency (D-51/D-56)", () => {
   it("6 parallel creates of the same derived name all succeed with unique slugs", async () => {
     const responses = await Promise.all(
       Array.from({ length: 6 }, (_, i) =>
-        withCookie(request(app).post(`${API}/admin/categories`), adminCookie).send({
+        withCookie(request(app).post(`${API}/admin/categories`), adminCookie, ORIGIN).send({
           name: "QA-FIX Slug Race",
           short: `Race ${i}`,
           blurb: "Race blurb",
@@ -216,6 +195,7 @@ describe("BE-07 literal q search across list routes", () => {
     const adminSearch = await withCookie(
       request(app).get(`${API}/admin/products`).query({ q: "%" }),
       adminCookie,
+      ORIGIN,
     );
     expect(adminSearch.status).toBe(200);
     expect(adminSearch.body.items).toEqual([]);
@@ -223,6 +203,7 @@ describe("BE-07 literal q search across list routes", () => {
     const salesSearch = await withCookie(
       request(app).get(`${API}/products`).query({ q: "_" }),
       adminCookie,
+      ORIGIN,
     );
     expect(salesSearch.status).toBe(200);
     expect(salesSearch.body.items).toEqual([]);
@@ -234,6 +215,7 @@ describe("PTL-04 plain validation messages + BE-16 details prototype safety", ()
     const tooLong = await withCookie(
       request(app).post(`${API}/customers`),
       adminCookie,
+      ORIGIN,
     ).send({
       name: "x".repeat(161),
       mobile: "9800001234",
@@ -245,6 +227,7 @@ describe("PTL-04 plain validation messages + BE-16 details prototype safety", ()
     const badEmail = await withCookie(
       request(app).post(`${API}/customers`),
       adminCookie,
+      ORIGIN,
     ).send({
       name: "Mail Co",
       mobile: "9800001235",
@@ -257,6 +240,7 @@ describe("PTL-04 plain validation messages + BE-16 details prototype safety", ()
     const badType = await withCookie(
       request(app).post(`${API}/customers`),
       adminCookie,
+      ORIGIN,
     ).send({
       name: "Type Co",
       mobile: "9800001236",
@@ -269,6 +253,7 @@ describe("PTL-04 plain validation messages + BE-16 details prototype safety", ()
     const badEnum = await withCookie(
       request(app).post(`${API}/customers`),
       adminCookie,
+      ORIGIN,
     ).send({
       name: "Enum Co",
       mobile: "9800001237",
@@ -281,6 +266,7 @@ describe("PTL-04 plain validation messages + BE-16 details prototype safety", ()
     const tooSmall = await withCookie(
       request(app).patch(`${API}/users/${adminId}`),
       adminCookie,
+      ORIGIN,
     ).send({ name: "" });
     expect(tooSmall.status).toBe(400);
     expect(tooSmall.body.error.details.name).toBe("Must be at least 1 characters");
@@ -288,6 +274,7 @@ describe("PTL-04 plain validation messages + BE-16 details prototype safety", ()
     const unknown = await withCookie(
       request(app).post(`${API}/customers`),
       adminCookie,
+      ORIGIN,
     ).send({
       name: "Unknown Co",
       mobile: "9800001238",
@@ -300,6 +287,7 @@ describe("PTL-04 plain validation messages + BE-16 details prototype safety", ()
     const proto = await withCookie(
       request(app).post(`${API}/customers`).set("Content-Type", "application/json"),
       adminCookie,
+      ORIGIN,
     ).send('{"name":"Proto Co","mobile":"9800001239","billingAddress":"Addr","__proto__":{"polluted":true}}');
     expect(proto.status).toBe(400);
     expect(proto.body.error.code).toBe("VALIDATION_ERROR");

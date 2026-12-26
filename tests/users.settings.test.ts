@@ -7,6 +7,7 @@ import { ALL_PERMISSIONS, ROLE_DEFAULT_PERMISSIONS } from "../src/lib/permission
 import { newId } from "../src/lib/ulid.js";
 import { hashPassword } from "../src/services/auth.js";
 import { resetDb } from "./db.js";
+import { extractCookie, withCookie, login } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:5173";
 const ADMIN_EMAIL = "settings-admin@test.local";
@@ -18,33 +19,6 @@ let app: Express;
 let adminId: string;
 let adminCookie: string;
 let execCookie: string;
-
-function extractCookie(res: request.Response, name: string): string | undefined {
-  const raw = res.headers["set-cookie"];
-  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  for (const c of cookies) {
-    if (c.startsWith(`${name}=`)) return c.split(";")[0];
-  }
-  return undefined;
-}
-
-async function login(email: string, password: string): Promise<string> {
-  const res = await request(app)
-    .post("/api/v1/auth/login")
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN)
-    .send({ email, password });
-  expect(res.status).toBe(200);
-  return extractCookie(res, "ea_session")!;
-}
-
-function withCookie(req: request.Test, cookie: string): request.Test {
-  return req
-    .set("Cookie", cookie)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN);
-}
-
 async function createUserDirect(input: {
   email: string;
   password: string;
@@ -86,8 +60,8 @@ beforeAll(async () => {
     permissions: [],
   });
 
-  adminCookie = await login(ADMIN_EMAIL, ADMIN_PASSWORD);
-  execCookie = await login(EXEC_EMAIL, EXEC_PASSWORD);
+  adminCookie = await login(app, ADMIN_EMAIL, ADMIN_PASSWORD, ORIGIN);
+  execCookie = await login(app, EXEC_EMAIL, EXEC_PASSWORD, ORIGIN);
 });
 
 afterAll(async () => {
@@ -147,7 +121,7 @@ describe("settings", () => {
   });
 
   it("PATCH validates known keys/shapes, upserts and returns merged; audit stores keys only", async () => {
-    const res = await withCookie(request(app).patch("/api/v1/settings"), adminCookie).send({
+    const res = await withCookie(request(app).patch("/api/v1/settings"), adminCookie, ORIGIN).send({
       socials: { instagram: "https://instagram.com/ea" },
       enquiryRecipients: ["sales@example.com"],
       piNumbering: { format: "EA/{FY}/{SEQ}", fyStartMonth: 4, seqPadding: 5 },
@@ -174,6 +148,7 @@ describe("settings", () => {
     const companyUpdate = await withCookie(
       request(app).patch("/api/v1/settings"),
       adminCookie,
+      ORIGIN,
     ).send({
       company: {
         name: "Excel Abrasives",
@@ -193,7 +168,7 @@ describe("settings", () => {
   });
 
   it("rejects unknown keys and invalid shapes with 400 VALIDATION_ERROR", async () => {
-    const unknown = await withCookie(request(app).patch("/api/v1/settings"), adminCookie).send({
+    const unknown = await withCookie(request(app).patch("/api/v1/settings"), adminCookie, ORIGIN).send({
       nope: { a: 1 },
     });
     expect(unknown.status).toBe(400);
@@ -212,7 +187,7 @@ describe("settings", () => {
       { taxDefaults: { defaultGstPct: 18, stateCode: "12345" } },
     ];
     for (const body of cases) {
-      const res = await withCookie(request(app).patch("/api/v1/settings"), adminCookie).send(body);
+      const res = await withCookie(request(app).patch("/api/v1/settings"), adminCookie, ORIGIN).send(body);
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe("VALIDATION_ERROR");
     }
@@ -220,6 +195,7 @@ describe("settings", () => {
     const analyticsArray = await withCookie(
       request(app).patch("/api/v1/settings"),
       adminCookie,
+      ORIGIN,
     ).send({ analytics: [] });
     expect(analyticsArray.status).toBe(400);
   });
@@ -255,13 +231,13 @@ describe("users", () => {
   });
 
   it("creates a user with a one-time temp password, audit without secrets, login works, duplicates 409", async () => {
-    const missingContact = await withCookie(request(app).post("/api/v1/users"), adminCookie).send({
+    const missingContact = await withCookie(request(app).post("/api/v1/users"), adminCookie, ORIGIN).send({
       name: "No Contact",
       role: "EDITOR",
     });
     expect(missingContact.status).toBe(400);
 
-    const badFlag = await withCookie(request(app).post("/api/v1/users"), adminCookie).send({
+    const badFlag = await withCookie(request(app).post("/api/v1/users"), adminCookie, ORIGIN).send({
       name: "Bad Flag",
       email: "badflag@test.local",
       role: "EDITOR",
@@ -270,7 +246,7 @@ describe("users", () => {
     expect(badFlag.status).toBe(400);
     expect(badFlag.body.error.code).toBe("VALIDATION_ERROR");
 
-    const res = await withCookie(request(app).post("/api/v1/users"), adminCookie).send({
+    const res = await withCookie(request(app).post("/api/v1/users"), adminCookie, ORIGIN).send({
       name: "New Editor",
       email: "New-Editor@Test.Local",
       role: "EDITOR",
@@ -306,7 +282,7 @@ describe("users", () => {
     expect(loginRes.status).toBe(200);
     expect(loginRes.body.user.mustChangePassword).toBe(true);
 
-    const dupEmail = await withCookie(request(app).post("/api/v1/users"), adminCookie).send({
+    const dupEmail = await withCookie(request(app).post("/api/v1/users"), adminCookie, ORIGIN).send({
       name: "Dup",
       email: "new-editor@test.local",
       role: "EDITOR",
@@ -314,13 +290,13 @@ describe("users", () => {
     expect(dupEmail.status).toBe(409);
     expect(dupEmail.body.error.code).toBe("CONFLICT");
 
-    const phoneUser = await withCookie(request(app).post("/api/v1/users"), adminCookie).send({
+    const phoneUser = await withCookie(request(app).post("/api/v1/users"), adminCookie, ORIGIN).send({
       name: "Phone User",
       phone: "+919990001111",
       role: "SALES_EXEC",
     });
     expect(phoneUser.status).toBe(201);
-    const dupPhone = await withCookie(request(app).post("/api/v1/users"), adminCookie).send({
+    const dupPhone = await withCookie(request(app).post("/api/v1/users"), adminCookie, ORIGIN).send({
       name: "Dup Phone",
       phone: "+919990001111",
       role: "SALES_EXEC",
@@ -331,6 +307,7 @@ describe("users", () => {
     const permPatch = await withCookie(
       request(app).patch(`/api/v1/users/${id}`),
       adminCookie,
+      ORIGIN,
     ).send({ permissions: ["products.manage", "enquiries.manage"] });
     expect(permPatch.status).toBe(200);
     expect(permPatch.body.permissions).toEqual(["products.manage", "enquiries.manage"]);
@@ -347,13 +324,14 @@ describe("users", () => {
     const clearEmail = await withCookie(
       request(app).patch(`/api/v1/users/${phoneUser.body.id}`),
       adminCookie,
+      ORIGIN,
     ).send({ email: null, name: "Phone User 2" });
     expect(clearEmail.status).toBe(200);
     expect(clearEmail.body.email).toBeNull();
   });
 
   it("role change without permissions resets stored permissions to the new role defaults; explicit permissions win", async () => {
-    const created = await withCookie(request(app).post("/api/v1/users"), adminCookie).send({
+    const created = await withCookie(request(app).post("/api/v1/users"), adminCookie, ORIGIN).send({
       name: "Demote Me",
       email: "demote@test.local",
       role: "ADMIN",
@@ -366,6 +344,7 @@ describe("users", () => {
     const demoted = await withCookie(
       request(app).patch(`/api/v1/users/${id}`),
       adminCookie,
+      ORIGIN,
     ).send({ role: "EDITOR" });
     expect(demoted.status).toBe(200);
     expect(demoted.body.role).toBe("EDITOR");
@@ -400,6 +379,7 @@ describe("users", () => {
     const explicit = await withCookie(
       request(app).patch(`/api/v1/users/${id}`),
       adminCookie,
+      ORIGIN,
     ).send({ role: "MANAGER", permissions: ["proformas.view_all"] });
     expect(explicit.status).toBe(200);
     expect(explicit.body.permissions).toEqual(["proformas.view_all"]);
@@ -422,7 +402,7 @@ describe("users", () => {
         isActive: true,
       },
     });
-    const cookie = await login(email, password);
+    const cookie = await login(app, email, password, ORIGIN);
     const appLogin = await request(app).post("/api/v1/auth/app/login").send({
       phone,
       password,
@@ -434,6 +414,7 @@ describe("users", () => {
     const deactivate = await withCookie(
       request(app).patch(`/api/v1/users/${id}`),
       adminCookie,
+      ORIGIN,
     ).send({ isActive: false });
     expect(deactivate.status).toBe(200);
     expect(deactivate.body.isActive).toBe(false);
@@ -470,6 +451,7 @@ describe("users", () => {
     const demoteSelf = await withCookie(
       request(app).patch(`/api/v1/users/${adminId}`),
       adminCookie,
+      ORIGIN,
     ).send({ role: "MANAGER" });
     expect([400, 409]).toContain(demoteSelf.status);
     expect(demoteSelf.body.error.code).toBe("CONFLICT");
@@ -483,11 +465,12 @@ describe("users", () => {
       role: "MANAGER",
       permissions: ["users.manage"],
     });
-    const managerCookie = await login(managerEmail, managerPassword);
+    const managerCookie = await login(app, managerEmail, managerPassword, ORIGIN);
 
     const deactivateLastAdmin = await withCookie(
       request(app).patch(`/api/v1/users/${adminId}`),
       managerCookie,
+      ORIGIN,
     ).send({ isActive: false });
     expect([400, 409]).toContain(deactivateLastAdmin.status);
     expect(deactivateLastAdmin.body.error.code).toBe("CONFLICT");
@@ -495,6 +478,7 @@ describe("users", () => {
     const demoteLastAdmin = await withCookie(
       request(app).patch(`/api/v1/users/${adminId}`),
       managerCookie,
+      ORIGIN,
     ).send({ role: "EDITOR" });
     expect([400, 409]).toContain(demoteLastAdmin.status);
     expect(demoteLastAdmin.body.error.code).toBe("CONFLICT");
@@ -503,6 +487,7 @@ describe("users", () => {
     const removeOwnManage = await withCookie(
       request(app).patch(`/api/v1/users/${managerId}`),
       managerCookie,
+      ORIGIN,
     ).send({ permissions: ["proformas.view_all"] });
     expect(removeOwnManage.status).toBe(409);
     expect(removeOwnManage.body.error.code).toBe("CONFLICT");
@@ -524,11 +509,12 @@ describe("users", () => {
         isActive: true,
       },
     });
-    const oldCookie = await login(email, oldPassword);
+    const oldCookie = await login(app, email, oldPassword, ORIGIN);
 
     const reset = await withCookie(
       request(app).post(`/api/v1/users/${id}/reset-password`),
       adminCookie,
+      ORIGIN,
     );
     expect(reset.status).toBe(200);
     const temp = reset.body.temporaryPassword as string;
@@ -564,6 +550,7 @@ describe("users", () => {
     const missing = await withCookie(
       request(app).post(`/api/v1/users/${newId()}/reset-password`),
       adminCookie,
+      ORIGIN,
     );
     expect(missing.status).toBe(404);
   });
@@ -572,12 +559,14 @@ describe("users", () => {
     const forbidden = await withCookie(
       request(app).delete(`/api/v1/users/${newId()}`),
       execCookie,
+      ORIGIN,
     );
     expect(forbidden.status).toBe(403);
 
     const unknown = await withCookie(
       request(app).delete(`/api/v1/users/${newId()}`),
       adminCookie,
+      ORIGIN,
     );
     expect(unknown.status).toBe(404);
     expect(unknown.body.error.code).toBe("NOT_FOUND");
@@ -587,7 +576,7 @@ describe("users", () => {
       password: "DeleteActivePass123!",
       role: "EDITOR",
     });
-    const active = await withCookie(request(app).delete(`/api/v1/users/${activeId}`), adminCookie);
+    const active = await withCookie(request(app).delete(`/api/v1/users/${activeId}`), adminCookie, ORIGIN);
     expect(active.status).toBe(409);
     expect(active.body.error).toEqual({
       code: "CONFLICT",
@@ -613,7 +602,7 @@ describe("users", () => {
       },
     });
 
-    const res = await withCookie(request(app).delete(`/api/v1/users/${id}`), adminCookie);
+    const res = await withCookie(request(app).delete(`/api/v1/users/${id}`), adminCookie, ORIGIN);
     expect(res.status).toBe(409);
     expect(res.body.error).toEqual({
       code: "CONFLICT",
@@ -641,7 +630,7 @@ describe("users", () => {
       },
     });
 
-    const res = await withCookie(request(app).delete(`/api/v1/users/${id}`), adminCookie);
+    const res = await withCookie(request(app).delete(`/api/v1/users/${id}`), adminCookie, ORIGIN);
     expect(res.status).toBe(409);
     expect(res.body.error).toEqual({
       code: "CONFLICT",
@@ -661,7 +650,7 @@ describe("users", () => {
       phone: "+919990003333",
     });
     // Real login creates a session and an audit row with actorId = target.
-    await login(email, password);
+    await login(app, email, password, ORIGIN);
     await prisma.user.update({ where: { id }, data: { isActive: false } });
     await prisma.device.create({
       data: {
@@ -696,7 +685,7 @@ describe("users", () => {
       where: { actorId: id, action: "auth.login" },
     });
 
-    const res = await withCookie(request(app).delete(`/api/v1/users/${id}`), adminCookie);
+    const res = await withCookie(request(app).delete(`/api/v1/users/${id}`), adminCookie, ORIGIN);
     expect(res.status).toBe(204);
     expect(res.text).toBe("");
 

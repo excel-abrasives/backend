@@ -8,6 +8,7 @@ import { newId } from "../src/lib/ulid.js";
 import { hashPassword } from "../src/services/auth.js";
 import { buildCsv, escapeCsvField } from "../src/services/exports.js";
 import { resetDb } from "./db.js";
+import { withCookie, login } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:5173";
 const API = "/api/v1";
@@ -45,33 +46,6 @@ const AUDIT_KEYS = [
   "ip",
   "createdAt",
 ].sort();
-
-function extractCookie(res: request.Response, name: string): string | undefined {
-  const raw = res.headers["set-cookie"];
-  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  for (const c of cookies) {
-    if (c.startsWith(`${name}=`)) return c.split(";")[0];
-  }
-  return undefined;
-}
-
-async function login(email: string, password: string): Promise<string> {
-  const res = await request(app)
-    .post(`${API}/auth/login`)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN)
-    .send({ email, password });
-  expect(res.status).toBe(200);
-  return extractCookie(res, "ea_session")!;
-}
-
-function withCookie(req: request.Test, cookie: string): request.Test {
-  return req
-    .set("Cookie", cookie)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN);
-}
-
 function auditSeedId(n: number): string {
   return `01JTESTAUDIT${String(n).padStart(14, "0")}`;
 }
@@ -167,9 +141,9 @@ beforeAll(async () => {
     name: "Exec Two",
   });
 
-  adminCookie = await login("exp-admin@test.local", "ExpAdminPass123!");
-  managerCookie = await login("exp-manager@test.local", "ExpManagerPass123!");
-  execCookie = await login("exp-exec1@test.local", "ExpExec1Pass123!");
+  adminCookie = await login(app, "exp-admin@test.local", "ExpAdminPass123!", ORIGIN);
+  managerCookie = await login(app, "exp-manager@test.local", "ExpManagerPass123!", ORIGIN);
+  execCookie = await login(app, "exp-exec1@test.local", "ExpExec1Pass123!", ORIGIN);
 
   await prisma.transporter.create({
     data: { id: newId(), name: "Shree Roadlines", isActive: true },
@@ -405,15 +379,15 @@ describe("GET /api/v1/audit-log", () => {
     expect(anon.status).toBe(401);
     expect(anon.body.error.code).toBe("UNAUTHENTICATED");
 
-    const exec = await withCookie(request(app).get(`${API}/audit-log`), execCookie);
+    const exec = await withCookie(request(app).get(`${API}/audit-log`), execCookie, ORIGIN);
     expect(exec.status).toBe(403);
     expect(exec.body.error.code).toBe("FORBIDDEN");
 
-    const manager = await withCookie(request(app).get(`${API}/audit-log`), managerCookie);
+    const manager = await withCookie(request(app).get(`${API}/audit-log`), managerCookie, ORIGIN);
     expect(manager.status).toBe(200);
     expect(manager.body).toEqual({ items: [], nextCursor: null });
 
-    const admin = await withCookie(request(app).get(`${API}/audit-log`), adminCookie);
+    const admin = await withCookie(request(app).get(`${API}/audit-log`), adminCookie, ORIGIN);
     expect(admin.status).toBe(200);
   });
 
@@ -450,7 +424,7 @@ describe("GET /api/v1/audit-log", () => {
       createdAt: new Date("2026-01-03T10:00:00.000Z"),
     });
 
-    const all = await withCookie(request(app).get(`${API}/audit-log`), managerCookie);
+    const all = await withCookie(request(app).get(`${API}/audit-log`), managerCookie, ORIGIN);
     expect(all.status).toBe(200);
     expect(all.body.items.map((i: { id: string }) => i.id)).toEqual([r3, r2, r1]);
     expect(all.body.nextCursor).toBeNull();
@@ -479,12 +453,14 @@ describe("GET /api/v1/audit-log", () => {
     const byActor = await withCookie(
       request(app).get(`${API}/audit-log?actorId=${exec1Id}`),
       managerCookie,
+      ORIGIN,
     );
     expect(byActor.body.items.map((i: { id: string }) => i.id)).toEqual([r1]);
 
     const byAction = await withCookie(
       request(app).get(`${API}/audit-log?action=payment.approved`),
       managerCookie,
+      ORIGIN,
     );
     expect(byAction.body.items.map((i: { id: string }) => i.id)).toEqual([r2]);
 
@@ -493,6 +469,7 @@ describe("GET /api/v1/audit-log", () => {
         `${API}/audit-log?entityType=payment&entityId=ENT0000000000000000000002`,
       ),
       managerCookie,
+      ORIGIN,
     );
     expect(byEntity.body.items.map((i: { id: string }) => i.id)).toEqual([r2]);
 
@@ -500,18 +477,21 @@ describe("GET /api/v1/audit-log", () => {
     const day = await withCookie(
       request(app).get(`${API}/audit-log?from=2026-01-02&to=2026-01-02`),
       managerCookie,
+      ORIGIN,
     );
     expect(day.body.items.map((i: { id: string }) => i.id)).toEqual([r2]);
 
     const fromOnly = await withCookie(
       request(app).get(`${API}/audit-log?from=2026-01-02`),
       managerCookie,
+      ORIGIN,
     );
     expect(fromOnly.body.items.map((i: { id: string }) => i.id)).toEqual([r3, r2]);
 
     const toOnly = await withCookie(
       request(app).get(`${API}/audit-log?to=2026-01-02`),
       managerCookie,
+      ORIGIN,
     );
     expect(toOnly.body.items.map((i: { id: string }) => i.id)).toEqual([r2, r1]);
   });
@@ -536,12 +516,14 @@ describe("GET /api/v1/audit-log", () => {
     const day = await withCookie(
       request(app).get(`${API}/audit-log?from=2026-01-02&to=2026-01-02`),
       managerCookie,
+      ORIGIN,
     );
     expect(day.body.items.map((i: { id: string }) => i.id)).toEqual([endOfDay, startOfDay]);
 
     const page1 = await withCookie(
       request(app).get(`${API}/audit-log?limit=2`),
       managerCookie,
+      ORIGIN,
     );
     expect(page1.status).toBe(200);
     expect(page1.body.items.map((i: { id: string }) => i.id)).toEqual([nextDay, endOfDay]);
@@ -550,6 +532,7 @@ describe("GET /api/v1/audit-log", () => {
     const page2 = await withCookie(
       request(app).get(`${API}/audit-log?limit=2&cursor=${page1.body.nextCursor}`),
       managerCookie,
+      ORIGIN,
     );
     expect(page2.status).toBe(200);
     expect(page2.body.items.map((i: { id: string }) => i.id)).toEqual([startOfDay]);
@@ -560,6 +543,7 @@ describe("GET /api/v1/audit-log", () => {
     const unknown = await withCookie(
       request(app).get(`${API}/audit-log?foo=bar`),
       managerCookie,
+      ORIGIN,
     );
     expect(unknown.status).toBe(400);
     expect(unknown.body.error.code).toBe("VALIDATION_ERROR");
@@ -569,6 +553,7 @@ describe("GET /api/v1/audit-log", () => {
       const res = await withCookie(
         request(app).get(`${API}/audit-log?from=${encodeURIComponent(bad)}`),
         managerCookie,
+        ORIGIN,
       );
       expect(res.status).toBe(400);
       expect(res.body.error.details.from).toBeDefined();
@@ -577,6 +562,7 @@ describe("GET /api/v1/audit-log", () => {
     const badCursor = await withCookie(
       request(app).get(`${API}/audit-log?cursor=not-a-cursor!`),
       managerCookie,
+      ORIGIN,
     );
     expect(badCursor.status).toBe(400);
     expect(badCursor.body.error.details.cursor).toBe("Invalid cursor");
@@ -585,6 +571,7 @@ describe("GET /api/v1/audit-log", () => {
       const res = await withCookie(
         request(app).get(`${API}/audit-log?limit=${limit}`),
         managerCookie,
+        ORIGIN,
       );
       expect(res.status).toBe(400);
       expect(res.body.error.details.limit).toBeDefined();
@@ -593,6 +580,7 @@ describe("GET /api/v1/audit-log", () => {
     const duplicate = await withCookie(
       request(app).get(`${API}/audit-log?action=a&action=b`),
       managerCookie,
+      ORIGIN,
     );
     expect(duplicate.status).toBe(400);
   });
@@ -610,6 +598,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
     const exec = await withCookie(
       request(app).get(`${API}/exports/customers.csv`),
       execCookie,
+      ORIGIN,
     );
     expect(exec.status).toBe(403);
     expect(exec.body.error.code).toBe("FORBIDDEN");
@@ -617,6 +606,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
     const admin = await withCookie(
       request(app).get(`${API}/exports/customers.csv`),
       adminCookie,
+      ORIGIN,
     );
     expect(admin.status).toBe(200);
   });
@@ -711,6 +701,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       const res = await withCookie(
         request(app).get(`${API}/exports/${c.resource}.csv`),
         managerCookie,
+        ORIGIN,
       );
       expect(res.status).toBe(200);
       expect(res.headers["content-type"]).toContain("text/csv");
@@ -753,6 +744,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
     let res = await withCookie(
       request(app).get(`${API}/exports/customers.csv?from=2026-02-01&to=2026-02-01`),
       managerCookie,
+      ORIGIN,
     );
     expect(res.status).toBe(200);
     expect(res.text).toContain(customer1Id);
@@ -770,6 +762,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
     res = await withCookie(
       request(app).get(`${API}/exports/proformas.csv?from=2026-03-01`),
       managerCookie,
+      ORIGIN,
     );
     expect(res.status).toBe(200);
     expect(res.text).not.toContain(pi1Id);
@@ -779,6 +772,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
     res = await withCookie(
       request(app).get(`${API}/exports/payments.csv?to=2026-02-28`),
       managerCookie,
+      ORIGIN,
     );
     expect(res.status).toBe(200);
     expect(res.text).toContain(payment1Id);
@@ -788,6 +782,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
     res = await withCookie(
       request(app).get(`${API}/exports/dispatch.csv?from=2026-02-10&to=2026-02-10`),
       managerCookie,
+      ORIGIN,
     );
     expect(res.status).toBe(200);
     expect(res.text).toContain(dispatch1Id);
@@ -795,6 +790,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
     res = await withCookie(
       request(app).get(`${API}/exports/dispatch.csv?from=2026-02-11`),
       managerCookie,
+      ORIGIN,
     );
     expect(res.status).toBe(200);
     expect(res.text).not.toContain(dispatch1Id);
@@ -803,6 +799,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
     res = await withCookie(
       request(app).get(`${API}/exports/visits.csv?from=2026-02-01&to=2026-02-28`),
       managerCookie,
+      ORIGIN,
     );
     expect(res.status).toBe(200);
     expect(res.text).toContain(visit1Id);
@@ -826,7 +823,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       permissions: ["reports.export"],
       name: "Scoped Exporter",
     });
-    const scopedCookie = await login("exp-scoped@test.local", "ExpScopedPass123!");
+    const scopedCookie = await login(app, "exp-scoped@test.local", "ExpScopedPass123!", ORIGIN);
     const ownedCustomerId = newId();
     await prisma.customer.create({
       data: {
@@ -842,6 +839,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
     const customersRes = await withCookie(
       request(app).get(`${API}/exports/customers.csv`),
       scopedCookie,
+      ORIGIN,
     );
     expect(customersRes.status).toBe(200);
     expect(customersRes.text).toContain(ownedCustomerId);
@@ -851,6 +849,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
     const proformasRes = await withCookie(
       request(app).get(`${API}/exports/proformas.csv`),
       scopedCookie,
+      ORIGIN,
     );
     expect(proformasRes.status).toBe(200);
     expect(proformasRes.text).not.toContain(pi1Id);
@@ -859,6 +858,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
     const paymentsRes = await withCookie(
       request(app).get(`${API}/exports/payments.csv`),
       scopedCookie,
+      ORIGIN,
     );
     expect(paymentsRes.status).toBe(200);
     expect(paymentsRes.text).not.toContain(payment1Id);
@@ -867,6 +867,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
     const visitsRes = await withCookie(
       request(app).get(`${API}/exports/visits.csv`),
       scopedCookie,
+      ORIGIN,
     );
     expect(visitsRes.status).toBe(200);
     expect(visitsRes.text).not.toContain(visit1Id);
@@ -883,6 +884,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       const res = await withCookie(
         request(app).get(`${API}/exports/${path}`),
         managerCookie,
+        ORIGIN,
       );
       expect(res.status).toBe(404);
       expect(res.body.error.code).toBe("NOT_FOUND");
@@ -891,12 +893,14 @@ describe("GET /api/v1/exports/:resource.csv", () => {
     const unknownQuery = await withCookie(
       request(app).get(`${API}/exports/customers.csv?foo=bar`),
       managerCookie,
+      ORIGIN,
     );
     expect(unknownQuery.status).toBe(400);
 
     const badDate = await withCookie(
       request(app).get(`${API}/exports/customers.csv?from=2026-02-30`),
       managerCookie,
+      ORIGIN,
     );
     expect(badDate.status).toBe(400);
     expect(badDate.body.error.details.from).toBeDefined();
@@ -906,12 +910,14 @@ describe("GET /api/v1/exports/:resource.csv", () => {
         `${API}/exports/customers.csv?from=2026-02-01&from=2026-02-02`,
       ),
       managerCookie,
+      ORIGIN,
     );
     expect(duplicate.status).toBe(400);
 
     const reversed = await withCookie(
       request(app).get(`${API}/exports/customers.csv?from=2026-03-01&to=2026-02-01`),
       managerCookie,
+      ORIGIN,
     );
     expect(reversed.status).toBe(400);
     expect(reversed.body.error.code).toBe("VALIDATION_ERROR");
@@ -936,7 +942,7 @@ describe("P2 hardening: CSV formula injection", () => {
 
   it("neutralises a customer name that looks like a formula in customers.csv", async () => {
     const evilName = '=HYPERLINK("http://evil","x")';
-    const created = await withCookie(request(app).post(`${API}/customers`), adminCookie).send({
+    const created = await withCookie(request(app).post(`${API}/customers`), adminCookie, ORIGIN).send({
       name: evilName,
       mobile: "9876500099",
       contacts: [{ name: "Formula Person", mobile: "9876500099" }],
@@ -948,6 +954,7 @@ describe("P2 hardening: CSV formula injection", () => {
     const res = await withCookie(
       request(app).get(`${API}/exports/customers.csv`),
       managerCookie,
+      ORIGIN,
     );
     expect(res.status).toBe(200);
     const line = res.text

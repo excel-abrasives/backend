@@ -6,6 +6,7 @@ import { prisma } from "../src/db.js";
 import { newId } from "../src/lib/ulid.js";
 import { hashPassword } from "../src/services/auth.js";
 import { resetDb } from "./db.js";
+import { withCookie, login, anonMutation } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:5173";
 const API = "/api/v1";
@@ -31,37 +32,6 @@ const NOTIFICATION_KEYS = [
   "readAt",
   "createdAt",
 ].sort();
-
-function extractCookie(res: request.Response, name: string): string | undefined {
-  const raw = res.headers["set-cookie"];
-  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  for (const c of cookies) {
-    if (c.startsWith(`${name}=`)) return c.split(";")[0];
-  }
-  return undefined;
-}
-
-async function login(email: string, password: string): Promise<string> {
-  const res = await request(app)
-    .post(`${API}/auth/login`)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN)
-    .send({ email, password });
-  expect(res.status).toBe(200);
-  return extractCookie(res, "ea_session")!;
-}
-
-function withCookie(req: request.Test, cookie: string): request.Test {
-  return req
-    .set("Cookie", cookie)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN);
-}
-
-function anonMutation(req: request.Test): request.Test {
-  return req.set("X-Requested-With", "fetch").set("Origin", ORIGIN);
-}
-
 async function seedNotification(input: {
   userId: string;
   type?: string;
@@ -93,7 +63,7 @@ async function registerDevice(
   cookie: string,
   body: Record<string, unknown>,
 ): Promise<request.Response> {
-  return withCookie(request(app).post(`${API}/devices`), cookie).send(body);
+  return withCookie(request(app).post(`${API}/devices`), cookie, ORIGIN).send(body);
 }
 
 beforeAll(async () => {
@@ -129,8 +99,8 @@ beforeAll(async () => {
     },
   });
 
-  userACookie = await login(USER_A_EMAIL, USER_A_PASSWORD);
-  userBCookie = await login(USER_B_EMAIL, USER_B_PASSWORD);
+  userACookie = await login(app, USER_A_EMAIL, USER_A_PASSWORD, ORIGIN);
+  userBCookie = await login(app, USER_B_EMAIL, USER_B_PASSWORD, ORIGIN);
 });
 
 describe("Authentication", () => {
@@ -141,21 +111,24 @@ describe("Authentication", () => {
 
     const read = await anonMutation(
       request(app).post(`${API}/notifications/x/read`),
+      ORIGIN,
     ).send();
     expect(read.status).toBe(401);
 
     const readAll = await anonMutation(
       request(app).post(`${API}/notifications/read-all`),
+      ORIGIN,
     ).send();
     expect(readAll.status).toBe(401);
 
     const clearAll = await anonMutation(
       request(app).delete(`${API}/notifications`),
+      ORIGIN,
     ).send();
     expect(clearAll.status).toBe(401);
     expect(clearAll.body.error.code).toBe("UNAUTHENTICATED");
 
-    const register = await anonMutation(request(app).post(`${API}/devices`)).send({
+    const register = await anonMutation(request(app).post(`${API}/devices`), ORIGIN).send({
       fcmToken: "tok",
       platform: "ANDROID",
       deviceId: "dev",
@@ -164,6 +137,7 @@ describe("Authentication", () => {
 
     const unregister = await anonMutation(
       request(app).delete(`${API}/devices/x`),
+      ORIGIN,
     ).send();
     expect(unregister.status).toBe(401);
   });
@@ -197,7 +171,7 @@ describe("GET /api/v1/notifications", () => {
       createdAt: new Date("2026-01-04T00:00:00.000Z"),
     });
 
-    const all = await withCookie(request(app).get(`${API}/notifications`), userACookie);
+    const all = await withCookie(request(app).get(`${API}/notifications`), userACookie, ORIGIN);
     expect(all.status).toBe(200);
     expect(all.body.items.map((n: { id: string }) => n.id)).toEqual([n3, n2, n1]);
     expect(all.body.unreadCount).toBe(2);
@@ -217,6 +191,7 @@ describe("GET /api/v1/notifications", () => {
     const unread = await withCookie(
       request(app).get(`${API}/notifications?unread=true`),
       userACookie,
+      ORIGIN,
     );
     expect(unread.status).toBe(200);
     expect(unread.body.items.map((n: { id: string }) => n.id)).toEqual([n3, n1]);
@@ -226,6 +201,7 @@ describe("GET /api/v1/notifications", () => {
     const unreadFalse = await withCookie(
       request(app).get(`${API}/notifications?unread=false`),
       userACookie,
+      ORIGIN,
     );
     expect(unreadFalse.status).toBe(200);
     expect(unreadFalse.body.items).toHaveLength(3);
@@ -234,6 +210,7 @@ describe("GET /api/v1/notifications", () => {
     const page1 = await withCookie(
       request(app).get(`${API}/notifications?limit=2`),
       userACookie,
+      ORIGIN,
     );
     expect(page1.status).toBe(200);
     expect(page1.body.items.map((n: { id: string }) => n.id)).toEqual([n3, n2]);
@@ -243,6 +220,7 @@ describe("GET /api/v1/notifications", () => {
     const page2 = await withCookie(
       request(app).get(`${API}/notifications?limit=2&cursor=${page1.body.nextCursor}`),
       userACookie,
+      ORIGIN,
     );
     expect(page2.status).toBe(200);
     expect(page2.body.items.map((n: { id: string }) => n.id)).toEqual([n1]);
@@ -252,6 +230,7 @@ describe("GET /api/v1/notifications", () => {
     const userBList = await withCookie(
       request(app).get(`${API}/notifications`),
       userBCookie,
+      ORIGIN,
     );
     expect(userBList.body.items.map((n: { id: string }) => n.id)).toEqual([other]);
     expect(userBList.body.unreadCount).toBe(1);
@@ -261,6 +240,7 @@ describe("GET /api/v1/notifications", () => {
     const unknown = await withCookie(
       request(app).get(`${API}/notifications?foo=bar`),
       userACookie,
+      ORIGIN,
     );
     expect(unknown.status).toBe(400);
     expect(unknown.body.error.details.foo).toBeDefined();
@@ -268,6 +248,7 @@ describe("GET /api/v1/notifications", () => {
     const badUnread = await withCookie(
       request(app).get(`${API}/notifications?unread=yes`),
       userACookie,
+      ORIGIN,
     );
     expect(badUnread.status).toBe(400);
     expect(badUnread.body.error.details.unread).toBeDefined();
@@ -275,6 +256,7 @@ describe("GET /api/v1/notifications", () => {
     const badCursor = await withCookie(
       request(app).get(`${API}/notifications?cursor=not-a-cursor!`),
       userACookie,
+      ORIGIN,
     );
     expect(badCursor.status).toBe(400);
     expect(badCursor.body.error.details.cursor).toBe("Invalid cursor");
@@ -283,6 +265,7 @@ describe("GET /api/v1/notifications", () => {
       const res = await withCookie(
         request(app).get(`${API}/notifications?limit=${limit}`),
         userACookie,
+        ORIGIN,
       );
       expect(res.status).toBe(400);
       expect(res.body.error.details.limit).toBeDefined();
@@ -305,6 +288,7 @@ describe("POST /api/v1/notifications/:id/read and /read-all", () => {
     const first = await withCookie(
       request(app).post(`${API}/notifications/${own}/read`),
       userACookie,
+      ORIGIN,
     ).send();
     expect(first.status).toBe(204);
     expect(first.text).toBe("");
@@ -315,17 +299,19 @@ describe("POST /api/v1/notifications/:id/read and /read-all", () => {
     const second = await withCookie(
       request(app).post(`${API}/notifications/${own}/read`),
       userACookie,
+      ORIGIN,
     ).send();
     expect(second.status).toBe(204);
     const afterSecond = await prisma.notification.findUniqueOrThrow({ where: { id: own } });
     expect(afterSecond.readAt!.getTime()).toBe(afterFirst.readAt!.getTime());
 
-    const list = await withCookie(request(app).get(`${API}/notifications`), userACookie);
+    const list = await withCookie(request(app).get(`${API}/notifications`), userACookie, ORIGIN);
     expect(list.body.unreadCount).toBe(0);
 
     const forbidden = await withCookie(
       request(app).post(`${API}/notifications/${others}/read`),
       userACookie,
+      ORIGIN,
     ).send();
     expect(forbidden.status).toBe(404);
     expect(forbidden.body.error.code).toBe("NOT_FOUND");
@@ -335,6 +321,7 @@ describe("POST /api/v1/notifications/:id/read and /read-all", () => {
     const missing = await withCookie(
       request(app).post(`${API}/notifications/${newId()}/read`),
       userACookie,
+      ORIGIN,
     ).send();
     expect(missing.status).toBe(404);
   });
@@ -357,6 +344,7 @@ describe("POST /api/v1/notifications/:id/read and /read-all", () => {
     const first = await withCookie(
       request(app).post(`${API}/notifications/read-all`),
       userACookie,
+      ORIGIN,
     ).send();
     expect(first.status).toBe(204);
 
@@ -371,6 +359,7 @@ describe("POST /api/v1/notifications/:id/read and /read-all", () => {
     const second = await withCookie(
       request(app).post(`${API}/notifications/read-all`),
       userACookie,
+      ORIGIN,
     ).send();
     expect(second.status).toBe(204);
   });
@@ -474,6 +463,7 @@ describe("Devices API", () => {
     const otherDelete = await withCookie(
       request(app).delete(`${API}/devices/${id}`),
       userBCookie,
+      ORIGIN,
     ).send();
     expect(otherDelete.status).toBe(404);
     expect(await prisma.device.count({ where: { id } })).toBe(1);
@@ -481,6 +471,7 @@ describe("Devices API", () => {
     const ownDelete = await withCookie(
       request(app).delete(`${API}/devices/${id}`),
       userACookie,
+      ORIGIN,
     ).send();
     expect(ownDelete.status).toBe(204);
     expect(await prisma.device.count({ where: { id } })).toBe(0);
@@ -488,6 +479,7 @@ describe("Devices API", () => {
     const repeat = await withCookie(
       request(app).delete(`${API}/devices/${id}`),
       userACookie,
+      ORIGIN,
     ).send();
     expect(repeat.status).toBe(404);
   });
@@ -504,18 +496,21 @@ describe("P17 hardening: strict empty body on read actions", () => {
     const noBody = await withCookie(
       request(app).post(`${API}/notifications/read-all`),
       userACookie,
+      ORIGIN,
     ).send();
     expect(noBody.status).toBe(204);
 
     const empty = await withCookie(
       request(app).post(`${API}/notifications/read-all`),
       userACookie,
+      ORIGIN,
     ).send({});
     expect(empty.status).toBe(204);
 
     const extra = await withCookie(
       request(app).post(`${API}/notifications/read-all`),
       userACookie,
+      ORIGIN,
     ).send({ extra: 1 });
     expect(extra.status).toBe(400);
     expect(extra.body.error.code).toBe("VALIDATION_ERROR");
@@ -536,12 +531,14 @@ describe("P17 hardening: strict empty body on read actions", () => {
     const noBody = await withCookie(
       request(app).post(`${API}/notifications/${id1}/read`),
       userACookie,
+      ORIGIN,
     ).send();
     expect(noBody.status).toBe(204);
 
     const empty = await withCookie(
       request(app).post(`${API}/notifications/${id2}/read`),
       userACookie,
+      ORIGIN,
     ).send({});
     expect(empty.status).toBe(204);
 
@@ -552,6 +549,7 @@ describe("P17 hardening: strict empty body on read actions", () => {
     const extra = await withCookie(
       request(app).post(`${API}/notifications/${id3}/read`),
       userACookie,
+      ORIGIN,
     ).send({ extra: true });
     expect(extra.status).toBe(400);
     expect(extra.body.error.code).toBe("VALIDATION_ERROR");
@@ -583,6 +581,7 @@ describe("DELETE /api/v1/notifications (D-55 clear all read)", () => {
     const first = await withCookie(
       request(app).delete(`${API}/notifications`),
       userACookie,
+      ORIGIN,
     ).send();
     expect(first.status).toBe(204);
     expect(first.text).toBe("");
@@ -595,6 +594,7 @@ describe("DELETE /api/v1/notifications (D-55 clear all read)", () => {
     const repeat = await withCookie(
       request(app).delete(`${API}/notifications`),
       userACookie,
+      ORIGIN,
     ).send();
     expect(repeat.status).toBe(204);
     expect(await prisma.notification.count({ where: { userId: userAId } })).toBe(1);
@@ -621,6 +621,7 @@ describe("DELETE /api/v1/notifications (D-55 clear all read)", () => {
     const withBody = await withCookie(
       request(app).delete(`${API}/notifications`),
       userACookie,
+      ORIGIN,
     ).send({ extra: 1 });
     expect(withBody.status).toBe(400);
     expect(withBody.body.error.code).toBe("VALIDATION_ERROR");
@@ -630,6 +631,7 @@ describe("DELETE /api/v1/notifications (D-55 clear all read)", () => {
     const empty = await withCookie(
       request(app).delete(`${API}/notifications`),
       userACookie,
+      ORIGIN,
     ).send({});
     expect(empty.status).toBe(204);
     expect(await prisma.notification.count({ where: { userId: userAId } })).toBe(0);
@@ -638,6 +640,7 @@ describe("DELETE /api/v1/notifications (D-55 clear all read)", () => {
     const again = await withCookie(
       request(app).delete(`${API}/notifications`),
       userACookie,
+      ORIGIN,
     ).send();
     expect(again.status).toBe(204);
   });

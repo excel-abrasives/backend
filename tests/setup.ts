@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { URL } from "node:url";
 import { assertTestDatabaseUrl } from "./dbGuard.ts";
 
 // Load local env, then point Prisma at the dedicated test database.
@@ -40,6 +39,3 @@ process.on("exit", () => {
     // ignore cleanup failure
   }
 });
-
-// Sanity: ensure the test DB is reachable and is a *_test database at runtime.
-void new URL(testDbUrl);

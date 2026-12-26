@@ -10,6 +10,7 @@ import { hashPassword } from "../src/services/auth.js";
 import { fiscalYearFor } from "../src/services/numbering.js";
 import { listFiles } from "../src/services/storage.js";
 import { resetDb } from "./db.js";
+import { withCookie, login } from "./helpers.ts";
 
 const ORIGIN = "http://localhost:5173";
 const ADMIN_EMAIL = "proformas-admin@test.local";
@@ -42,33 +43,6 @@ let creditCustomerId: string;
 let fullCustomerId: string;
 let advNullCustomerId: string;
 let exec2CustomerId: string;
-
-function extractCookie(res: request.Response, name: string): string | undefined {
-  const raw = res.headers["set-cookie"];
-  const cookies = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  for (const c of cookies) {
-    if (c.startsWith(`${name}=`)) return c.split(";")[0];
-  }
-  return undefined;
-}
-
-async function login(email: string, password: string): Promise<string> {
-  const res = await request(app)
-    .post("/api/v1/auth/login")
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN)
-    .send({ email, password });
-  expect(res.status).toBe(200);
-  return extractCookie(res, "ea_session")!;
-}
-
-function withCookie(req: request.Test, cookie: string): request.Test {
-  return req
-    .set("Cookie", cookie)
-    .set("X-Requested-With", "fetch")
-    .set("Origin", ORIGIN);
-}
-
 async function createUserDirect(input: {
   email: string;
   password: string;
@@ -166,13 +140,13 @@ async function createDraft(
   cookie: string,
   overrides: Record<string, unknown> = {},
 ): Promise<request.Response> {
-  return withCookie(request(app).post("/api/v1/proformas"), cookie).send(
+  return withCookie(request(app).post("/api/v1/proformas"), cookie, ORIGIN).send(
     draftBody(overrides),
   );
 }
 
 async function issueProforma(cookie: string, id: string): Promise<request.Response> {
-  return withCookie(request(app).post(`/api/v1/proformas/${id}/issue`), cookie).send();
+  return withCookie(request(app).post(`/api/v1/proformas/${id}/issue`), cookie, ORIGIN).send();
 }
 
 async function createIssued(
@@ -229,9 +203,9 @@ beforeAll(async () => {
     name: "Manager User",
   });
 
-  exec1Cookie = await login(EXEC1_EMAIL, EXEC1_PASSWORD);
-  exec2Cookie = await login(EXEC2_EMAIL, EXEC2_PASSWORD);
-  managerCookie = await login(MANAGER_EMAIL, MANAGER_PASSWORD);
+  exec1Cookie = await login(app, EXEC1_EMAIL, EXEC1_PASSWORD, ORIGIN);
+  exec2Cookie = await login(app, EXEC2_EMAIL, EXEC2_PASSWORD, ORIGIN);
+  managerCookie = await login(app, MANAGER_EMAIL, MANAGER_PASSWORD, ORIGIN);
 
   categoryId = newId();
   await prisma.category.create({
@@ -721,12 +695,14 @@ describe("POST /api/v1/proformas — create DRAFT", () => {
     const first = await withCookie(
       request(app).post("/api/v1/proformas").set("Idempotency-Key", key),
       exec1Cookie,
+      ORIGIN,
     ).send(body);
     expect(first.status).toBe(201);
 
     const second = await withCookie(
       request(app).post("/api/v1/proformas").set("Idempotency-Key", key),
       exec1Cookie,
+      ORIGIN,
     ).send(body);
     expect(second.status).toBe(201);
     expect(second.body.id).toBe(first.body.id);
@@ -750,6 +726,7 @@ describe("POST /api/v1/proformas — create DRAFT", () => {
     const otherUser = await withCookie(
       request(app).post("/api/v1/proformas").set("Idempotency-Key", key),
       exec2Cookie,
+      ORIGIN,
     ).send(
       draftBody({
         customerId: exec2CustomerId,
@@ -798,6 +775,7 @@ describe("GET /api/v1/proformas — list, filters, scope, pagination", () => {
     const exec1C3 = await withCookie(
       request(app).get("/api/v1/proformas").query({ customerId: c3 }),
       exec1Cookie,
+      ORIGIN,
     );
     expect(exec1C3.status).toBe(200);
     expect(exec1C3.body.items).toEqual([]);
@@ -805,6 +783,7 @@ describe("GET /api/v1/proformas — list, filters, scope, pagination", () => {
     const exec2C3 = await withCookie(
       request(app).get("/api/v1/proformas").query({ customerId: c3 }),
       exec2Cookie,
+      ORIGIN,
     );
     expect(exec2C3.status).toBe(200);
     expect(exec2C3.body.items.map((i: { id: string }) => i.id)).toEqual([pi3.body.id]);
@@ -812,6 +791,7 @@ describe("GET /api/v1/proformas — list, filters, scope, pagination", () => {
     const managerC3 = await withCookie(
       request(app).get("/api/v1/proformas").query({ customerId: c3 }),
       managerCookie,
+      ORIGIN,
     );
     expect(managerC3.status).toBe(200);
     expect(managerC3.body.items.map((i: { id: string }) => i.id)).toEqual([pi3.body.id]);
@@ -852,6 +832,7 @@ describe("GET /api/v1/proformas — list, filters, scope, pagination", () => {
     const exec1ForExec2 = await withCookie(
       request(app).get("/api/v1/proformas").query({ execId: exec2Id }),
       exec1Cookie,
+      ORIGIN,
     );
     expect(exec1ForExec2.status).toBe(403);
     expect(exec1ForExec2.body.error.code).toBe("FORBIDDEN");
@@ -859,6 +840,7 @@ describe("GET /api/v1/proformas — list, filters, scope, pagination", () => {
     const exec1OwnExecId = await withCookie(
       request(app).get("/api/v1/proformas").query({ execId: exec1Id, customerId: c1 }),
       exec1Cookie,
+      ORIGIN,
     );
     expect(exec1OwnExecId.status).toBe(200);
     expect(exec1OwnExecId.body.items.map((i: { id: string }) => i.id)).toEqual([pi1.body.id]);
@@ -868,6 +850,7 @@ describe("GET /api/v1/proformas — list, filters, scope, pagination", () => {
         .get("/api/v1/proformas")
         .query({ execId: exec1Id, customerId: c1 }),
       managerCookie,
+      ORIGIN,
     );
     expect(managerExec1.status).toBe(200);
     expect(managerExec1.body.items.map((i: { id: string }) => i.id)).toEqual([pi1.body.id]);
@@ -875,6 +858,7 @@ describe("GET /api/v1/proformas — list, filters, scope, pagination", () => {
     const statusIssued = await withCookie(
       request(app).get("/api/v1/proformas").query({ customerId: c2, status: "ISSUED" }),
       exec1Cookie,
+      ORIGIN,
     );
     expect(statusIssued.status).toBe(200);
     expect(statusIssued.body.items.map((i: { id: string }) => i.id)).toEqual([pi2.body.id]);
@@ -883,6 +867,7 @@ describe("GET /api/v1/proformas — list, filters, scope, pagination", () => {
     const statusDraft = await withCookie(
       request(app).get("/api/v1/proformas").query({ customerId: c2, status: "DRAFT" }),
       exec1Cookie,
+      ORIGIN,
     );
     expect(statusDraft.body.items).toEqual([]);
 
@@ -891,6 +876,7 @@ describe("GET /api/v1/proformas — list, filters, scope, pagination", () => {
         .get("/api/v1/proformas")
         .query({ customerId: c2, from: "2026-01-15", to: "2026-01-15" }),
       exec1Cookie,
+      ORIGIN,
     );
     expect(dateIncluded.status).toBe(200);
     expect(dateIncluded.body.items.map((i: { id: string }) => i.id)).toEqual([pi2.body.id]);
@@ -900,12 +886,14 @@ describe("GET /api/v1/proformas — list, filters, scope, pagination", () => {
         .get("/api/v1/proformas")
         .query({ customerId: c2, from: "2026-01-16" }),
       exec1Cookie,
+      ORIGIN,
     );
     expect(dateExcluded.body.items).toEqual([]);
 
     const badFrom = await withCookie(
       request(app).get("/api/v1/proformas").query({ from: "2026-02-30" }),
       exec1Cookie,
+      ORIGIN,
     );
     expect(badFrom.status).toBe(400);
     expect(badFrom.body.error.details.from).toBeTruthy();
@@ -913,6 +901,7 @@ describe("GET /api/v1/proformas — list, filters, scope, pagination", () => {
     const badTo = await withCookie(
       request(app).get("/api/v1/proformas").query({ to: "15-01-2026" }),
       exec1Cookie,
+      ORIGIN,
     );
     expect(badTo.status).toBe(400);
     expect(badTo.body.error.details.to).toBeTruthy();
@@ -940,6 +929,7 @@ describe("GET /api/v1/proformas — list, filters, scope, pagination", () => {
         .get("/api/v1/proformas")
         .query({ customerId: c4, limit: "2" }),
       exec1Cookie,
+      ORIGIN,
     );
     expect(page1.status).toBe(200);
     expect(page1.body.items.map((i: { id: string }) => i.id)).toEqual([
@@ -953,6 +943,7 @@ describe("GET /api/v1/proformas — list, filters, scope, pagination", () => {
         .get("/api/v1/proformas")
         .query({ customerId: c4, limit: "2", cursor: page1.body.nextCursor }),
       exec1Cookie,
+      ORIGIN,
     );
     expect(page2.status).toBe(200);
     expect(page2.body.items.map((i: { id: string }) => i.id)).toEqual([p1.body.id]);
@@ -961,6 +952,7 @@ describe("GET /api/v1/proformas — list, filters, scope, pagination", () => {
     const badCursor = await withCookie(
       request(app).get("/api/v1/proformas").query({ cursor: "not-a-cursor" }),
       exec1Cookie,
+      ORIGIN,
     );
     expect(badCursor.status).toBe(400);
     expect(badCursor.body.error.details.cursor).toBeTruthy();
@@ -968,18 +960,21 @@ describe("GET /api/v1/proformas — list, filters, scope, pagination", () => {
     const badStatus = await withCookie(
       request(app).get("/api/v1/proformas").query({ status: "WHATEVER" }),
       exec1Cookie,
+      ORIGIN,
     );
     expect(badStatus.status).toBe(400);
 
     const unknownQuery = await withCookie(
       request(app).get("/api/v1/proformas").query({ bogus: "1" }),
       exec1Cookie,
+      ORIGIN,
     );
     expect(unknownQuery.status).toBe(400);
 
     const badLimit = await withCookie(
       request(app).get("/api/v1/proformas").query({ limit: "0" }),
       exec1Cookie,
+      ORIGIN,
     );
     expect(badLimit.status).toBe(400);
     expect(badLimit.body.error.details.limit).toBeTruthy();
@@ -998,6 +993,7 @@ describe("GET /api/v1/proformas/:id — detail, payments, shares, dispatch, scop
     const other = await withCookie(
       request(app).get(`/api/v1/proformas/${id}`),
       exec2Cookie,
+      ORIGIN,
     );
     expect(other.status).toBe(404);
     expect(other.body.error.code).toBe("NOT_FOUND");
@@ -1005,6 +1001,7 @@ describe("GET /api/v1/proformas/:id — detail, payments, shares, dispatch, scop
     const manager = await withCookie(
       request(app).get(`/api/v1/proformas/${id}`),
       managerCookie,
+      ORIGIN,
     );
     expect(manager.status).toBe(200);
     expect(manager.body.id).toBe(id);
@@ -1012,6 +1009,7 @@ describe("GET /api/v1/proformas/:id — detail, payments, shares, dispatch, scop
     const missing = await withCookie(
       request(app).get("/api/v1/proformas/01JUNKNOWNPROFORMA000000000"),
       exec1Cookie,
+      ORIGIN,
     );
     expect(missing.status).toBe(404);
 
@@ -1092,6 +1090,7 @@ describe("GET /api/v1/proformas/:id — detail, payments, shares, dispatch, scop
     const detail = await withCookie(
       request(app).get(`/api/v1/proformas/${issuedId}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(detail.status).toBe(200);
     expect(detail.body.paid).toEqual({
@@ -1173,6 +1172,7 @@ describe("GET /api/v1/proformas/:id — detail, payments, shares, dispatch, scop
     const fully = await withCookie(
       request(app).get(`/api/v1/proformas/${issuedId}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(fully.body.paid.paidStatus).toBe("FULLY_PAID");
     expect(fully.body.paid.approvedTotal).toBe("1000.00");
@@ -1194,6 +1194,7 @@ describe("GET /api/v1/proformas/:id — detail, payments, shares, dispatch, scop
     const withDispatch = await withCookie(
       request(app).get(`/api/v1/proformas/${dispatchId}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(withDispatch.status).toBe(200);
     expect(withDispatch.body.dispatch).toMatchObject({
@@ -1231,6 +1232,7 @@ describe("PATCH /api/v1/proformas/:id — draft updates", () => {
     const noop = await withCookie(
       request(app).patch(`/api/v1/proformas/${id}`),
       exec1Cookie,
+      ORIGIN,
     ).send({});
     expect(noop.status).toBe(200);
     expect(noop.body.updatedAt).toBe(created.body.updatedAt);
@@ -1241,6 +1243,7 @@ describe("PATCH /api/v1/proformas/:id — draft updates", () => {
     const sameValues = await withCookie(
       request(app).patch(`/api/v1/proformas/${id}`),
       exec1Cookie,
+      ORIGIN,
     ).send({ notes: null, dispatchRule: "ADVANCE", requiredAdvancePct: 50 });
     expect(sameValues.status).toBe(200);
     expect(sameValues.body.updatedAt).toBe(created.body.updatedAt);
@@ -1251,6 +1254,7 @@ describe("PATCH /api/v1/proformas/:id — draft updates", () => {
     const updated = await withCookie(
       request(app).patch(`/api/v1/proformas/${id}`),
       exec1Cookie,
+      ORIGIN,
     ).send({
       notes: "hello",
       terms: "NET 30",
@@ -1287,6 +1291,7 @@ describe("PATCH /api/v1/proformas/:id — draft updates", () => {
     const toCredit = await withCookie(
       request(app).patch(`/api/v1/proformas/${id}`),
       exec1Cookie,
+      ORIGIN,
     ).send({ dispatchRule: "CREDIT" });
     expect(toCredit.status).toBe(200);
     expect(toCredit.body.dispatchRule).toBe("CREDIT");
@@ -1296,6 +1301,7 @@ describe("PATCH /api/v1/proformas/:id — draft updates", () => {
     const toAdvance = await withCookie(
       request(app).patch(`/api/v1/proformas/${id}`),
       exec1Cookie,
+      ORIGIN,
     ).send({ dispatchRule: "ADVANCE", requiredAdvancePct: 25 });
     expect(toAdvance.status).toBe(200);
     expect(toAdvance.body.requiredAdvancePct).toBe("25.00");
@@ -1303,6 +1309,7 @@ describe("PATCH /api/v1/proformas/:id — draft updates", () => {
     const pctOnFull = await withCookie(
       request(app).patch(`/api/v1/proformas/${id}`),
       exec1Cookie,
+      ORIGIN,
     ).send({ dispatchRule: "FULL", requiredAdvancePct: 10 });
     expect(pctOnFull.status).toBe(400);
     expect(pctOnFull.body.error.details.requiredAdvancePct).toBe(
@@ -1312,6 +1319,7 @@ describe("PATCH /api/v1/proformas/:id — draft updates", () => {
     const changeCustomer = await withCookie(
       request(app).patch(`/api/v1/proformas/${id}`),
       exec1Cookie,
+      ORIGIN,
     ).send({ customerId: c2 });
     expect(changeCustomer.status).toBe(200);
     expect(changeCustomer.body.customer.id).toBe(c2);
@@ -1319,6 +1327,7 @@ describe("PATCH /api/v1/proformas/:id — draft updates", () => {
     const outOfScopeCustomer = await withCookie(
       request(app).patch(`/api/v1/proformas/${id}`),
       exec1Cookie,
+      ORIGIN,
     ).send({ customerId: exec2CustomerId });
     expect(outOfScopeCustomer.status).toBe(400);
     expect(outOfScopeCustomer.body.error.details.customerId).toBe("Unknown customer");
@@ -1326,6 +1335,7 @@ describe("PATCH /api/v1/proformas/:id — draft updates", () => {
     const unknownField = await withCookie(
       request(app).patch(`/api/v1/proformas/${id}`),
       exec1Cookie,
+      ORIGIN,
     ).send({ status: "ISSUED" });
     expect(unknownField.status).toBe(400);
     expect(unknownField.body.error.details.status).toBe("Unknown field");
@@ -1333,6 +1343,7 @@ describe("PATCH /api/v1/proformas/:id — draft updates", () => {
     const otherUser = await withCookie(
       request(app).patch(`/api/v1/proformas/${id}`),
       exec2Cookie,
+      ORIGIN,
     ).send({ notes: "should not apply" });
     expect(otherUser.status).toBe(404);
 
@@ -1342,6 +1353,7 @@ describe("PATCH /api/v1/proformas/:id — draft updates", () => {
     const patchIssued = await withCookie(
       request(app).patch(`/api/v1/proformas/${id}`),
       exec1Cookie,
+      ORIGIN,
     ).send({ notes: "too late" });
     expect(patchIssued.status).toBe(409);
     expect(patchIssued.body.error.code).toBe("CONFLICT");
@@ -1357,12 +1369,14 @@ describe("DELETE /api/v1/proformas/:id — discard draft only", () => {
     const otherDelete = await withCookie(
       request(app).delete(`/api/v1/proformas/${id}`),
       exec2Cookie,
+      ORIGIN,
     );
     expect(otherDelete.status).toBe(404);
 
     const deleted = await withCookie(
       request(app).delete(`/api/v1/proformas/${id}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(deleted.status).toBe(204);
     expect(deleted.body).toEqual({});
@@ -1378,6 +1392,7 @@ describe("DELETE /api/v1/proformas/:id — discard draft only", () => {
     const issuedDelete = await withCookie(
       request(app).delete(`/api/v1/proformas/${issued.body.id as string}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(issuedDelete.status).toBe(409);
     expect(issuedDelete.body.error.code).toBe("CONFLICT");
@@ -1434,6 +1449,7 @@ describe("POST /api/v1/proformas/:id/issue", () => {
     const pdfRoute = await withCookie(
       request(app).get(`/api/v1/proformas/${id}/pdf`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(pdfRoute.status).toBe(404);
   });
@@ -1521,6 +1537,7 @@ describe("POST /api/v1/proformas/:id/revise + revisions list", () => {
     const revised = await withCookie(
       request(app).post(`/api/v1/proformas/${id}/revise`),
       exec1Cookie,
+      ORIGIN,
     ).send({
       reason: "Price correction",
       items: [itemBody({ qty: "1.000", rate: "100.00", taxPct: "18.00" })],
@@ -1545,6 +1562,7 @@ describe("POST /api/v1/proformas/:id/revise + revisions list", () => {
     const revisions = await withCookie(
       request(app).get(`/api/v1/proformas/${id}/revisions`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(revisions.status).toBe(200);
     expect(revisions.body.items).toHaveLength(1);
@@ -1604,6 +1622,7 @@ describe("POST /api/v1/proformas/:id/revise + revisions list", () => {
     const revised2 = await withCookie(
       request(app).post(`/api/v1/proformas/${id}/revise`),
       exec1Cookie,
+      ORIGIN,
     ).send({ reason: "Credit terms", dispatchRule: "CREDIT" });
     expect(revised2.status).toBe(200);
     expect(revised2.body).toMatchObject({
@@ -1618,6 +1637,7 @@ describe("POST /api/v1/proformas/:id/revise + revisions list", () => {
     const revisions2 = await withCookie(
       request(app).get(`/api/v1/proformas/${id}/revisions`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(revisions2.body.items.map((r: { revisionNo: number }) => r.revisionNo)).toEqual([
       1, 0,
@@ -1634,6 +1654,7 @@ describe("POST /api/v1/proformas/:id/revise + revisions list", () => {
     const otherRevisions = await withCookie(
       request(app).get(`/api/v1/proformas/${id}/revisions`),
       exec2Cookie,
+      ORIGIN,
     );
     expect(otherRevisions.status).toBe(404);
   });
@@ -1643,6 +1664,7 @@ describe("POST /api/v1/proformas/:id/revise + revisions list", () => {
     const reviseDraft = await withCookie(
       request(app).post(`/api/v1/proformas/${draft.body.id as string}/revise`),
       exec1Cookie,
+      ORIGIN,
     ).send({});
     expect(reviseDraft.status).toBe(409);
 
@@ -1652,6 +1674,7 @@ describe("POST /api/v1/proformas/:id/revise + revisions list", () => {
     const badField = await withCookie(
       request(app).post(`/api/v1/proformas/${id}/revise`),
       exec1Cookie,
+      ORIGIN,
     ).send({ bogus: true });
     expect(badField.status).toBe(400);
     expect(badField.body.error.details.bogus).toBe("Unknown field");
@@ -1659,12 +1682,14 @@ describe("POST /api/v1/proformas/:id/revise + revisions list", () => {
     const emptyItems = await withCookie(
       request(app).post(`/api/v1/proformas/${id}/revise`),
       exec1Cookie,
+      ORIGIN,
     ).send({ items: [] });
     expect(emptyItems.status).toBe(400);
 
     const pctOnCredit = await withCookie(
       request(app).post(`/api/v1/proformas/${id}/revise`),
       exec1Cookie,
+      ORIGIN,
     ).send({ dispatchRule: "CREDIT", requiredAdvancePct: 10 });
     expect(pctOnCredit.status).toBe(400);
     expect(pctOnCredit.body.error.details.requiredAdvancePct).toBe(
@@ -1674,6 +1699,7 @@ describe("POST /api/v1/proformas/:id/revise + revisions list", () => {
     const unknownProduct = await withCookie(
       request(app).post(`/api/v1/proformas/${id}/revise`),
       exec1Cookie,
+      ORIGIN,
     ).send({ items: [itemBody({ productId: newId() })] });
     expect(unknownProduct.status).toBe(400);
     expect(unknownProduct.body.error.details["items.0.productId"]).toBe("Unknown product");
@@ -1682,6 +1708,7 @@ describe("POST /api/v1/proformas/:id/revise + revisions list", () => {
     const check = await withCookie(
       request(app).get(`/api/v1/proformas/${id}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(check.body.revisionNo).toBe(0);
 
@@ -1697,6 +1724,7 @@ describe("POST /api/v1/proformas/:id/revise + revisions list", () => {
     const reviseDispatched = await withCookie(
       request(app).post(`/api/v1/proformas/${id}/revise`),
       exec1Cookie,
+      ORIGIN,
     ).send({ reason: "too late" });
     expect(reviseDispatched.status).toBe(409);
     expect(reviseDispatched.body.error.code).toBe("CONFLICT");
@@ -1709,11 +1737,13 @@ describe("POST /api/v1/proformas/:id/revise + revisions list", () => {
     const cancelRes = await withCookie(
       request(app).post(`/api/v1/proformas/${cancelledId}/cancel`),
       exec1Cookie,
+      ORIGIN,
     ).send({ reason: "gone" });
     expect(cancelRes.status).toBe(200);
     const reviseCancelled = await withCookie(
       request(app).post(`/api/v1/proformas/${cancelledId}/revise`),
       exec1Cookie,
+      ORIGIN,
     ).send({ reason: "cannot" });
     expect(reviseCancelled.status).toBe(409);
   });
@@ -1729,6 +1759,7 @@ describe("POST /api/v1/proformas/:id/cancel", () => {
     const cancelled = await withCookie(
       request(app).post(`/api/v1/proformas/${id}/cancel`),
       exec1Cookie,
+      ORIGIN,
     ).send({ reason: "Customer cancelled order" });
     expect(cancelled.status).toBe(200);
     expect(cancelled.body).toMatchObject({
@@ -1753,6 +1784,7 @@ describe("POST /api/v1/proformas/:id/cancel", () => {
     const repeat = await withCookie(
       request(app).post(`/api/v1/proformas/${id}/cancel`),
       exec1Cookie,
+      ORIGIN,
     ).send({ reason: "again" });
     expect(repeat.status).toBe(409);
 
@@ -1761,6 +1793,7 @@ describe("POST /api/v1/proformas/:id/cancel", () => {
     const cancelledNoBody = await withCookie(
       request(app).post(`/api/v1/proformas/${issued2.body.id as string}/cancel`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(cancelledNoBody.status).toBe(200);
     expect(cancelledNoBody.body.status).toBe("CANCELLED");
@@ -1770,6 +1803,7 @@ describe("POST /api/v1/proformas/:id/cancel", () => {
     const cancelDraft = await withCookie(
       request(app).post(`/api/v1/proformas/${draft.body.id as string}/cancel`),
       exec1Cookie,
+      ORIGIN,
     ).send({});
     expect(cancelDraft.status).toBe(409);
 
@@ -1777,6 +1811,7 @@ describe("POST /api/v1/proformas/:id/cancel", () => {
     const unknownField = await withCookie(
       request(app).post(`/api/v1/proformas/${issued3.body.id as string}/cancel`),
       exec1Cookie,
+      ORIGIN,
     ).send({ bogus: true });
     expect(unknownField.status).toBe(400);
     expect(unknownField.body.error.details.bogus).toBe("Unknown field");
@@ -1784,6 +1819,7 @@ describe("POST /api/v1/proformas/:id/cancel", () => {
     const nonObject = await withCookie(
       request(app).post(`/api/v1/proformas/${issued3.body.id as string}/cancel`),
       exec1Cookie,
+      ORIGIN,
     ).send(["reason"]);
     expect(nonObject.status).toBe(400);
 
@@ -1801,6 +1837,7 @@ describe("POST /api/v1/proformas/:id/cancel", () => {
     const cancelDispatched = await withCookie(
       request(app).post(`/api/v1/proformas/${dispatchedId}/cancel`),
       exec1Cookie,
+      ORIGIN,
     ).send({});
     expect(cancelDispatched.status).toBe(409);
     expect(cancelDispatched.body.error.message).toBe(
@@ -1828,6 +1865,7 @@ describe("POST /api/v1/proformas/:id/cancel", () => {
     const blockedByApproved = await withCookie(
       request(app).post(`/api/v1/proformas/${id}/cancel`),
       exec1Cookie,
+      ORIGIN,
     ).send({ reason: "has approved" });
     // Only CLAIMED so far → should succeed.
     expect(blockedByApproved.status).toBe(200);
@@ -1852,6 +1890,7 @@ describe("POST /api/v1/proformas/:id/cancel", () => {
     const blocked = await withCookie(
       request(app).post(`/api/v1/proformas/${id2}/cancel`),
       exec1Cookie,
+      ORIGIN,
     ).send({ reason: "has approved" });
     expect(blocked.status).toBe(409);
     expect(blocked.body.error.code).toBe("CONFLICT");
@@ -1877,6 +1916,7 @@ describe("Ledger integration", () => {
     const ledger = await withCookie(
       request(app).get(`/api/v1/customers/${customerId}/ledger`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(ledger.status).toBe(200);
     expect(ledger.body.balance).toBe("1000.00");
@@ -1893,6 +1933,7 @@ describe("Ledger integration", () => {
     const customer = await withCookie(
       request(app).get(`/api/v1/customers/${customerId}`),
       exec1Cookie,
+      ORIGIN,
     );
     expect(customer.status).toBe(200);
     expect(customer.body.ledgerSummary).toMatchObject({
@@ -1905,6 +1946,7 @@ describe("Ledger integration", () => {
     const scopeCheck = await withCookie(
       request(app).get(`/api/v1/proformas/${issued.body.id as string}`),
       exec2Cookie,
+      ORIGIN,
     );
     expect(scopeCheck.status).toBe(404);
   });
@@ -1943,7 +1985,7 @@ describe("P1 hardening: proforma row locks", () => {
   });
 
   it("revise vs dispatch race yields one 200 and one 409, with dispatch and revision consistent", async () => {
-    const adminCookie = await login(ADMIN_EMAIL, ADMIN_PASSWORD);
+    const adminCookie = await login(app, ADMIN_EMAIL, ADMIN_PASSWORD, ORIGIN);
     const issued = await createIssued(exec1Cookie, {
       dispatchRule: "CREDIT",
       requiredAdvancePct: null,
@@ -1969,6 +2011,7 @@ describe("P1 hardening: proforma row locks", () => {
     const dispatchPromise = withCookie(
       request(app).post(`/api/v1/proformas/${id}/dispatch`),
       adminCookie,
+      ORIGIN,
     )
       .send({
         dispatchedAt: "2026-12-20T10:00:00.000Z",
@@ -1982,6 +2025,7 @@ describe("P1 hardening: proforma row locks", () => {
     const revisePromise = withCookie(
       request(app).post(`/api/v1/proformas/${id}/revise`),
       exec1Cookie,
+      ORIGIN,
     )
       .send({ reason: "concurrent revise" })
       .then((res) => res);

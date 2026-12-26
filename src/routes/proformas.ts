@@ -5,10 +5,18 @@ import { Prisma, type Customer, type DispatchRule } from "@prisma/client";
 import { config } from "../config.js";
 import { prisma } from "../db.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
+import { DAY_MS, parseDateOnly } from "../lib/dates.js";
 import { businessRule, conflict, forbidden, notFound, validationError } from "../lib/errors.js";
 import { param } from "../lib/http.js";
-import { formatMoney, validateDecimalInput, type DecimalInputOptions } from "../lib/money.js";
+import { formatMoney, validateDecimalInput } from "../lib/money.js";
 import { newId } from "../lib/ulid.js";
+import {
+  decimalField,
+  emptyToNull,
+  isoDatetime,
+  optionalNullableDecimal,
+  optionalNullableText,
+} from "../lib/zodFields.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import {
   canViewAllProformas,
@@ -18,11 +26,12 @@ import {
 } from "../lib/scope.js";
 import { withIdempotency } from "../middleware/idempotency.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
-import { audit } from "../services/audit.js";
+import { audit, auditActor } from "../services/audit.js";
 import { sendProformaEmail, type ProformaEmailAttachment } from "../services/email.js";
 import { allocatePiNo } from "../services/numbering.js";
 import { createNotifications } from "../services/notifications.js";
 import {
+  amountDue as computeAmountDue,
   buildRevisionSnapshot,
   computeDispatchedQuantities,
   computeDispatchState,
@@ -46,31 +55,6 @@ const DISPATCH_RULES = ["FULL", "ADVANCE", "CREDIT"] as const;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function emptyToNull(value: unknown): unknown {
-  if (typeof value === "string" && value.trim() === "") return null;
-  return value;
-}
-
-function optionalNullableText(max?: number) {
-  const base = max !== undefined ? z.string().trim().max(max) : z.string().trim();
-  return z.preprocess(emptyToNull, base.nullable().optional());
-}
-
-function decimalField(options: DecimalInputOptions) {
-  return z.union([z.string(), z.number()]).transform((value, ctx) => {
-    const result = validateDecimalInput(value, options);
-    if (!result.ok) {
-      ctx.addIssue({ code: "custom", message: result.message });
-      return z.NEVER;
-    }
-    return result.value;
-  });
-}
-
-function optionalNullableDecimal(options: DecimalInputOptions) {
-  return z.preprocess(emptyToNull, decimalField(options).nullable().optional());
 }
 
 const specSchema = z.preprocess(
@@ -140,8 +124,6 @@ const shareSchema = z
   })
   .strict();
 
-const isoDatetime = z.iso.datetime({ offset: true }).transform((value) => new Date(value));
-
 const rawDispatchItemSchema = z
   .object({
     proformaItemId: z.string().trim().min(1),
@@ -191,16 +173,6 @@ function toItemInputs(items: ParsedItem[]): ResolvedItemInput[] {
     rate: item.rate,
     taxPct: item.taxPct,
   }));
-}
-
-function auditBase(req: Request) {
-  const auth = req.auth!;
-  return {
-    actorId: auth.user.id,
-    actorName: auth.user.name,
-    actorRole: auth.user.role,
-    ip: req.ip ?? null,
-  };
 }
 
 async function findScopedCustomer(
@@ -306,29 +278,6 @@ function parseCancelBody(req: Request): { reason?: string | null } {
   return parseOrThrow(cancelSchema, raw);
 }
 
-function parseDateOnly(raw: string, field: string): Date {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
-  if (!match) {
-    throw validationError("Validation failed", {
-      [field]: "Must be a valid date (YYYY-MM-DD)",
-    });
-  }
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    throw validationError("Validation failed", {
-      [field]: "Must be a valid date (YYYY-MM-DD)",
-    });
-  }
-  return date;
-}
-
 function decodeProformaCursor(raw: string): { c: Date; i: string } {
   return decodeCursor(raw, (record) => {
     if (
@@ -395,7 +344,7 @@ export function createProformasRouter(): Router {
       }
       if (query.to !== undefined) {
         const to = parseDateOnly(query.to, "to");
-        const nextDay = new Date(to.getTime() + 24 * 60 * 60 * 1000);
+        const nextDay = new Date(to.getTime() + DAY_MS);
         and.push({ createdAt: { lt: nextDay } });
       }
       if (cursor !== undefined) {
@@ -474,7 +423,7 @@ export function createProformasRouter(): Router {
 
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "pi.created",
               entityType: "proforma",
               entityId: id,
@@ -560,14 +509,7 @@ export function createProformasRouter(): Router {
         meta = body.shareSheet === true ? { shareSheet: true } : {};
       } else {
         const settings = await getSettings();
-        const amountDue = (() => {
-          let approved = new Prisma.Decimal(0);
-          for (const payment of target.payments) {
-            if (payment.status === "APPROVED") approved = approved.plus(payment.amount);
-          }
-          const due = new Prisma.Decimal(target.total).minus(approved);
-          return due.gt(0) ? due : new Prisma.Decimal(0);
-        })();
+        const amountDue = computeAmountDue(target.total, target.payments);
         const safePiNo = (target.piNo ?? "proforma").replaceAll("/", "-");
 
         const attachments: ProformaEmailAttachment[] = [];
@@ -619,7 +561,7 @@ export function createProformasRouter(): Router {
         });
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "pi.shared",
             entityType: "proforma",
             entityId: target.id,
@@ -673,7 +615,7 @@ export function createProformasRouter(): Router {
 
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "pi.issued",
             entityType: "proforma",
             entityId: target.id,
@@ -775,7 +717,7 @@ export function createProformasRouter(): Router {
 
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "pi.revised",
             entityType: "proforma",
             entityId: target.id,
@@ -826,7 +768,7 @@ export function createProformasRouter(): Router {
 
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "pi.cancelled",
             entityType: "proforma",
             entityId: target.id,
@@ -978,7 +920,7 @@ export function createProformasRouter(): Router {
 
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "dispatch.marked",
               entityType: "proforma",
               entityId: target.id,
@@ -1113,7 +1055,7 @@ export function createProformasRouter(): Router {
           await tx.proforma.update({ where: { id: target.id }, data });
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "pi.updated",
               entityType: "proforma",
               entityId: target.id,
@@ -1152,7 +1094,7 @@ export function createProformasRouter(): Router {
         await tx.proforma.delete({ where: { id: target.id } });
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "pi.deleted",
             entityType: "proforma",
             entityId: target.id,

@@ -1,15 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
-import { Router, type Request, type RequestHandler } from "express";
-import multer from "multer";
+import { Router } from "express";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../lib/cursor.js";
-import { forbidden, notFound, payloadTooLarge, validationError } from "../lib/errors.js";
+import { DAY_MS, parseDateOnly } from "../lib/dates.js";
+import { forbidden, notFound, validationError } from "../lib/errors.js";
 import { getImageMeta } from "../lib/imageMeta.js";
 import { param } from "../lib/http.js";
-import { validateDecimalInput, type DecimalInputOptions } from "../lib/money.js";
 import { newId } from "../lib/ulid.js";
+import { decimalField, isoDatetime, optionalNullableDecimal, optionalNullableText } from "../lib/zodFields.js";
 import { authenticate, requirePermission } from "../middleware/auth.js";
 import {
   canViewAllVisits,
@@ -19,8 +19,9 @@ import {
 } from "../lib/scope.js";
 import type { AppLimiters } from "../middleware/rateLimit.js";
 import { withIdempotency } from "../middleware/idempotency.js";
+import { passThrough, singleFileUpload } from "../middleware/upload.js";
 import { parseOrThrow, validateBody } from "../middleware/validate.js";
-import { audit } from "../services/audit.js";
+import { audit, auditActor } from "../services/audit.js";
 import { getFile, putFile } from "../services/storage.js";
 import {
   serializeVisit,
@@ -32,33 +33,6 @@ import {
 } from "../services/visits.js";
 
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
-
-function emptyToNull(value: unknown): unknown {
-  if (typeof value === "string" && value.trim() === "") return null;
-  return value;
-}
-
-function optionalNullableText(max?: number) {
-  const base = max !== undefined ? z.string().trim().max(max) : z.string().trim();
-  return z.preprocess(emptyToNull, base.nullable().optional());
-}
-
-function decimalField(options: DecimalInputOptions) {
-  return z.union([z.string(), z.number()]).transform((value, ctx) => {
-    const result = validateDecimalInput(value, options);
-    if (!result.ok) {
-      ctx.addIssue({ code: "custom", message: result.message });
-      return z.NEVER;
-    }
-    return result.value;
-  });
-}
-
-function optionalNullableDecimal(options: DecimalInputOptions) {
-  return z.preprocess(emptyToNull, decimalField(options).nullable().optional());
-}
-
-const isoDatetime = z.iso.datetime({ offset: true }).transform((value) => new Date(value));
 
 const optionalNullableDatetime = isoDatetime.nullable().optional();
 
@@ -116,53 +90,10 @@ const photoFieldsSchema = z
   })
   .strict();
 
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: MAX_PHOTO_BYTES, files: 1 },
+const singlePhoto = singleFileUpload({
+  maxBytes: MAX_PHOTO_BYTES,
+  tooLargeMessage: "Photo exceeds the 2 MB limit",
 });
-
-const singlePhoto: RequestHandler = (req, res, next) => {
-  upload.single("file")(req, res, (err: unknown) => {
-    if (!err) return next();
-    if (err instanceof multer.MulterError) {
-      if (err.code === "LIMIT_FILE_SIZE") {
-        return next(payloadTooLarge("Photo exceeds the 2 MB limit"));
-      }
-      return next(
-        validationError("Validation failed", {
-          file:
-            err.code === "LIMIT_UNEXPECTED_FILE"
-              ? "Unexpected file field or too many files"
-              : "Invalid upload",
-        }),
-      );
-    }
-    next(err);
-  });
-};
-
-function parseDateOnly(raw: string, field: string): Date {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
-  if (!match) {
-    throw validationError("Validation failed", {
-      [field]: "Must be a valid date (YYYY-MM-DD)",
-    });
-  }
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    throw validationError("Validation failed", {
-      [field]: "Must be a valid date (YYYY-MM-DD)",
-    });
-  }
-  return date;
-}
 
 interface VisitCursor {
   c: Date;
@@ -182,27 +113,6 @@ function decodeVisitCursor(raw: string): VisitCursor {
     return null;
   });
 }
-
-function auditBase(req: Request) {
-  const auth = req.auth!;
-  return {
-    actorId: auth.user.id,
-    actorName: auth.user.name,
-    actorRole: auth.user.role,
-    ip: req.ip ?? null,
-  };
-}
-
-function isJpegBuffer(buffer: Buffer): boolean {
-  return (
-    buffer.length >= 3 &&
-    buffer[0] === 0xff &&
-    buffer[1] === 0xd8 &&
-    buffer[2] === 0xff
-  );
-}
-
-const passThrough: RequestHandler = (_req, _res, next) => next();
 
 export function createVisitsRouter(limiters: AppLimiters | null = null): Router {
   const router = Router();
@@ -235,7 +145,7 @@ export function createVisitsRouter(limiters: AppLimiters | null = null): Router 
       }
       if (query.to !== undefined) {
         const to = parseDateOnly(query.to, "to");
-        const nextDay = new Date(to.getTime() + 24 * 60 * 60 * 1000);
+        const nextDay = new Date(to.getTime() + DAY_MS);
         and.push({ checkedInAt: { lt: nextDay } });
       }
       if (cursor !== undefined) {
@@ -321,7 +231,7 @@ export function createVisitsRouter(limiters: AppLimiters | null = null): Router 
 
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "visit.created",
               entityType: "visit",
               entityId: id,
@@ -444,7 +354,7 @@ export function createVisitsRouter(limiters: AppLimiters | null = null): Router 
         });
         await audit(
           {
-            ...auditBase(req),
+            ...auditActor(req),
             action: "visit.updated",
             entityType: "visit",
             entityId: target.id,
@@ -478,11 +388,6 @@ export function createVisitsRouter(limiters: AppLimiters | null = null): Router 
         throw validationError("Validation failed", { file: "File is required" });
       }
       const buffer = file.buffer;
-      if (!isJpegBuffer(buffer)) {
-        throw validationError("Validation failed", {
-          file: "Only JPEG images are allowed",
-        });
-      }
 
       const rawBody: unknown =
         req.body === undefined || req.body === null ? {} : req.body;
@@ -555,7 +460,7 @@ export function createVisitsRouter(limiters: AppLimiters | null = null): Router 
 
           await audit(
             {
-              ...auditBase(req),
+              ...auditActor(req),
               action: "visit.photo_uploaded",
               entityType: "visit_photo",
               entityId: photoId,
