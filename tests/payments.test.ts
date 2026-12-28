@@ -502,6 +502,31 @@ describe("POST /api/v1/payments (exec claim)", () => {
     expect(otherUser.status).toBe(201);
     expect(otherUser.body.id).not.toBe(first.body.id);
   });
+
+  it("replay revalidates current ownership scope and returns 409 when the customer is reassigned", async () => {
+    const customer = await createCustomerDirect(exec1Id);
+    const proforma = await createProformaDirect({ customerId: customer, createdBy: exec1Id });
+    const first = await claimAs(exec1Cookie, proforma.id, "1100.00", "claim-scope-replay-1");
+    expect(first.status).toBe(201);
+
+    const reassigned = await withCookie(
+      request(app).patch(`${API}/customers/${customer}`),
+      adminCookie,
+      ORIGIN,
+    ).send({ ownerId: exec2Id });
+    expect(reassigned.status).toBe(200);
+    expect(reassigned.body.owner.id).toBe(exec2Id);
+
+    const replay = await claimAs(exec1Cookie, proforma.id, "1100.00", "claim-scope-replay-1");
+    expect(replay.status).toBe(409);
+    expect(replay.body.error).toEqual({
+      code: "CONFLICT",
+      message: "Idempotency key points to a record that no longer exists",
+    });
+    expect(replay.body.id).toBeUndefined();
+    expect(replay.body.proformaId).toBeUndefined();
+    expect(await prisma.payment.count({ where: { proformaId: proforma.id } })).toBe(1);
+  });
 });
 
 describe("GET /api/v1/payments", () => {

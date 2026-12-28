@@ -210,8 +210,8 @@ export function createPaymentsRouter(): Router {
           return { entityId: id, body: serializePayment(row) };
         },
         replay: async (entityId) => {
-          const row = await prisma.payment.findUnique({
-            where: { id: entityId },
+          const row = await prisma.payment.findFirst({
+            where: { id: entityId, ...paymentScopeWhere(req.auth!) },
             include: paymentInclude,
           });
           if (!row) return null;

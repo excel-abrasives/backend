@@ -388,6 +388,37 @@ describe("POST /api/v1/customers", () => {
     expect(replay.status).toBe(409);
     expect(replay.body.error.code).toBe("CONFLICT");
   });
+
+  it("replay revalidates current ownership scope and returns 409 when reassigned away", async () => {
+    const key = "idem-scope-reassigned-1";
+    const created = await withCookie(
+      request(app).post("/api/v1/customers").set("Idempotency-Key", key),
+      exec1Cookie,
+      ORIGIN,
+    ).send(customerBody({ name: "Reassigned Idem Co", mobile: "9333333334" }));
+    expect(created.status).toBe(201);
+
+    const reassigned = await withCookie(
+      request(app).patch(`/api/v1/customers/${created.body.id}`),
+      managerCookie,
+      ORIGIN,
+    ).send({ ownerId: exec2Id });
+    expect(reassigned.status).toBe(200);
+    expect(reassigned.body.owner.id).toBe(exec2Id);
+
+    const replay = await withCookie(
+      request(app).post("/api/v1/customers").set("Idempotency-Key", key),
+      exec1Cookie,
+      ORIGIN,
+    ).send(customerBody({ name: "Reassigned Idem Co", mobile: "9333333334" }));
+    expect(replay.status).toBe(409);
+    expect(replay.body.error).toEqual({
+      code: "CONFLICT",
+      message: "Idempotency key points to a record that no longer exists",
+    });
+    expect(replay.body.id).toBeUndefined();
+    expect(replay.body.owner).toBeUndefined();
+  });
 });
 
 describe("GET /api/v1/customers", () => {

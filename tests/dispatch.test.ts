@@ -359,6 +359,65 @@ describe("Dispatch authorization", () => {
     const scopedMark = await markDispatch(dispatchOnlyCookie, pi.id);
     expect(scopedMark.status).toBe(404);
   });
+
+  it("scopes dispatch queue and waiting to owned customers for dispatch.mark-only users", async () => {
+    const foreignCustomerId = await createCustomerDirect(exec2Id);
+    const foreignQueuePi = await createProformaDirect({
+      customerId: foreignCustomerId,
+      createdBy: exec2Id,
+      dispatchRule: "CREDIT",
+      total: "10000.00",
+    });
+    const foreignWaitingPi = await createProformaDirect({
+      customerId: foreignCustomerId,
+      createdBy: exec2Id,
+      dispatchRule: "ADVANCE",
+      requiredAdvancePct: "50",
+      total: "10000.00",
+    });
+
+    const entryIds = (res: request.Response) =>
+      res.body.items.map(
+        (entry: { proforma: { id: string } }) => entry.proforma.id,
+      ) as string[];
+
+    const scopedQueue = await withCookie(
+      request(app).get(`${API}/dispatch/queue`),
+      dispatchOnlyCookie,
+      ORIGIN,
+    );
+    expect(scopedQueue.status).toBe(200);
+    expect(entryIds(scopedQueue).filter((id) => id === foreignQueuePi.id)).toHaveLength(0);
+    expect(entryIds(scopedQueue).filter((id) => id === foreignWaitingPi.id)).toHaveLength(0);
+
+    const scopedWaiting = await withCookie(
+      request(app).get(`${API}/dispatch/waiting`),
+      dispatchOnlyCookie,
+      ORIGIN,
+    );
+    expect(scopedWaiting.status).toBe(200);
+    expect(entryIds(scopedWaiting).filter((id) => id === foreignWaitingPi.id)).toHaveLength(0);
+    expect(entryIds(scopedWaiting).filter((id) => id === foreignQueuePi.id)).toHaveLength(0);
+
+    // proformas.view_all users still see every customer's PIs.
+    const allQueue = await withCookie(
+      request(app).get(`${API}/dispatch/queue`),
+      managerCookie,
+      ORIGIN,
+    );
+    expect(allQueue.status).toBe(200);
+    expect(entryIds(allQueue)).toContain(foreignQueuePi.id);
+    expect(entryIds(allQueue)).not.toContain(foreignWaitingPi.id);
+
+    const allWaiting = await withCookie(
+      request(app).get(`${API}/dispatch/waiting`),
+      managerCookie,
+      ORIGIN,
+    );
+    expect(allWaiting.status).toBe(200);
+    expect(entryIds(allWaiting)).toContain(foreignWaitingPi.id);
+    expect(entryIds(allWaiting)).not.toContain(foreignQueuePi.id);
+  });
 });
 
 describe("GET /api/v1/dispatch/queue and /waiting", () => {

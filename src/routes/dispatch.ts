@@ -2,7 +2,7 @@ import { Router, type NextFunction, type Request, type Response } from "express"
 import { prisma } from "../db.js";
 import { forbidden, unauthenticated } from "../lib/errors.js";
 import { authenticate } from "../middleware/auth.js";
-import { canViewAllProformas } from "../lib/scope.js";
+import { canViewAllProformas, proformaScopeWhere } from "../lib/scope.js";
 import {
   computePaid,
   proformaDetailInclude,
@@ -49,10 +49,10 @@ export function createDispatchRouter(): Router {
   router.use(authenticate());
 
   // ------------------------------------------------------------------ queue
-  router.get("/queue", requireDispatchRead, async (_req, res, next) => {
+  router.get("/queue", requireDispatchRead, async (req, res, next) => {
     try {
       const rows = await prisma.proforma.findMany({
-        where: { status: "ISSUED" },
+        where: { status: "ISSUED", ...proformaScopeWhere(req.auth!) },
         orderBy: [{ issuedAt: "asc" }, { id: "asc" }],
         include: proformaDetailInclude,
       });
@@ -67,10 +67,10 @@ export function createDispatchRouter(): Router {
   });
 
   // ------------------------------------------------------------------ waiting
-  router.get("/waiting", requireDispatchRead, async (_req, res, next) => {
+  router.get("/waiting", requireDispatchRead, async (req, res, next) => {
     try {
       const rows = await prisma.proforma.findMany({
-        where: { status: "ISSUED" },
+        where: { status: "ISSUED", ...proformaScopeWhere(req.auth!) },
         orderBy: [{ issuedAt: "asc" }, { id: "asc" }],
         include: proformaDetailInclude,
       });

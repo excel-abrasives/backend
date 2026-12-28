@@ -457,8 +457,8 @@ export function createCustomersRouter(): Router {
           };
         },
         replay: async (entityId) => {
-          const existing = await prisma.customer.findUnique({
-            where: { id: entityId },
+          const existing = await prisma.customer.findFirst({
+            where: scopedCustomerWhere(req.auth!, entityId),
             include: customerInclude,
           });
           if (!existing) return null;
