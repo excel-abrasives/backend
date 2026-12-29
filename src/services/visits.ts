@@ -2,6 +2,7 @@ import { Prisma, type VisitPhoto } from "@prisma/client";
 
 export const visitDetailInclude = {
   exec: { select: { id: true, name: true } },
+  customer: { select: { id: true, name: true } },
   photos: {
     orderBy: [{ receivedAt: "asc" as const }, { id: "asc" as const }],
   },
@@ -13,6 +14,7 @@ export type VisitDetailRow = Prisma.VisitGetPayload<{
 
 export const visitListInclude = {
   exec: { select: { id: true, name: true } },
+  customer: { select: { id: true, name: true } },
   _count: { select: { photos: true } },
 } satisfies Prisma.VisitInclude;
 
@@ -39,6 +41,7 @@ export interface VisitResponse {
   id: string;
   exec: { id: string; name: string };
   customerId: string | null;
+  customer: { id: string; name: string } | null;
   placeName: string;
   lat: number;
   lng: number;
@@ -55,6 +58,7 @@ export interface VisitListItem {
   id: string;
   exec: { id: string; name: string };
   customerId: string | null;
+  customer: { id: string; name: string } | null;
   placeName: string;
   lat: number;
   lng: number;
@@ -106,6 +110,7 @@ export function serializeVisit(row: VisitDetailRow): VisitResponse {
     id: row.id,
     exec: { id: row.exec.id, name: row.exec.name },
     customerId: row.customerId,
+    customer: row.customer ? { id: row.customer.id, name: row.customer.name } : null,
     placeName: row.placeName,
     lat: coordinate(row.lat),
     lng: coordinate(row.lng),
@@ -126,6 +131,7 @@ export function serializeVisitListItem(row: VisitListRow): VisitListItem {
     id: row.id,
     exec: { id: row.exec.id, name: row.exec.name },
     customerId: row.customerId,
+    customer: row.customer ? { id: row.customer.id, name: row.customer.name } : null,
     placeName: row.placeName,
     lat: coordinate(row.lat),
     lng: coordinate(row.lng),

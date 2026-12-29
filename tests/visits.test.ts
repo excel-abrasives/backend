@@ -40,6 +40,7 @@ const VISIT_KEYS = [
   "id",
   "exec",
   "customerId",
+  "customer",
   "placeName",
   "lat",
   "lng",
@@ -56,6 +57,7 @@ const LIST_ITEM_KEYS = [
   "id",
   "exec",
   "customerId",
+  "customer",
   "placeName",
   "lat",
   "lng",
@@ -267,6 +269,7 @@ describe("POST /api/v1/visits (check-in)", () => {
     expect(res.body).toMatchObject({
       exec: { id: exec1Id, name: exec1Name },
       customerId: null,
+      customer: null,
       placeName: "Site A",
       lat: 28.4089123,
       lng: 77.3177894,
@@ -299,6 +302,7 @@ describe("POST /api/v1/visits (check-in)", () => {
     });
     expect(res.status).toBe(201);
     expect(res.body.customerId).toBe(baseCustomerId);
+    expect(res.body.customer).toEqual({ id: baseCustomerId, name: "Base Customer" });
     expect(res.body.accuracyM).toBeNull();
   });
 
@@ -427,6 +431,7 @@ describe("GET /api/v1/visits (list)", () => {
       id: v1.body.id,
       exec: { id: exec1Id, name: exec1Name },
       customerId,
+      customer: { id: customerId, name: "Scope Customer" },
       placeName: "Exec1 Site",
       photoCount: 0,
       syncState: null,
@@ -664,7 +669,24 @@ describe("GET and PATCH /api/v1/visits/:id", () => {
     expect(owner.status).toBe(200);
     expect(Object.keys(owner.body).sort()).toEqual(VISIT_KEYS);
     expect(owner.body.id).toBe(id);
+    expect(owner.body.customerId).toBeNull();
+    expect(owner.body.customer).toBeNull();
     expect(owner.body.photos).toEqual([]);
+
+    const customerId = await createCustomerDirect(exec1Id, "Detail Customer");
+    const linked = await createVisit(exec1Cookie, {
+      customerId,
+      placeName: "Linked Detail Site",
+    });
+    expect(linked.status).toBe(201);
+    const linkedDetail = await withCookie(
+      request(app).get(`${API}/visits/${linked.body.id}`),
+      exec1Cookie,
+      ORIGIN,
+    );
+    expect(linkedDetail.status).toBe(200);
+    expect(linkedDetail.body.customerId).toBe(customerId);
+    expect(linkedDetail.body.customer).toEqual({ id: customerId, name: "Detail Customer" });
 
     const manager = await withCookie(request(app).get(`${API}/visits/${id}`), managerCookie, ORIGIN);
     expect(manager.status).toBe(200);
