@@ -608,6 +608,11 @@ describe("GET /api/v1/public/pay/:shareToken/pi", () => {
         phone: "",
         email: "",
         gstin: "",
+        bankName: "",
+        accountName: "",
+        accountNumber: "",
+        ifsc: "",
+        branch: "",
       },
       piNo: issued.body.piNo,
       revisionNo: 0,
@@ -729,6 +734,21 @@ describe("POST /api/v1/proformas/:id/shares", () => {
     expect(res.body.meta).toEqual({});
     const share = await prisma.share.findUniqueOrThrow({ where: { id: res.body.id } });
     expect(share.meta).toEqual({});
+  });
+
+  it("EMAIL with shareSheet true records the device handoff and sends no server email", async () => {
+    sendProformaEmailMock.mockReset();
+    const issued = await createIssuedProforma(exec1Cookie);
+    const res = await withCookie(
+      request(app).post(`${API}/proformas/${issued.body.id}/shares`),
+      exec1Cookie,
+      ORIGIN,
+    ).send({ channel: "EMAIL", recipient: "buyer@example.com", shareSheet: true });
+    expect(res.status).toBe(201);
+    expect(res.body.meta).toEqual({ shareSheet: true });
+    expect(sendProformaEmailMock).not.toHaveBeenCalled();
+    const share = await prisma.share.findUniqueOrThrow({ where: { id: res.body.id } });
+    expect(share.meta).toEqual({ shareSheet: true });
   });
 
   it("EMAIL mocked success: sends QR attachment only (no PDF) with pay link, meta { emailSent: true }", async () => {

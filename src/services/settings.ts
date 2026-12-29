@@ -25,6 +25,11 @@ export const DEFAULT_SETTINGS = {
     email: "",
     gstin: "",
     website: "",
+    bankName: "",
+    accountName: "",
+    accountNumber: "",
+    ifsc: "",
+    branch: "",
   },
   contact: {
     phone: "",

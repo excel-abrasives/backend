@@ -469,7 +469,10 @@ export function createProformasRouter(): Router {
       }
 
       let meta: Record<string, unknown>;
-      if (body.channel === "WHATSAPP") {
+      if (body.channel === "WHATSAPP" || body.shareSheet === true) {
+        // Device handoff already happened (WhatsApp share sheet, or the app's mail
+        // composer with the PDF attached): record it and do not send a server email,
+        // which would duplicate the mail without the PDF (D-45: PDFs are client-rendered).
         meta = body.shareSheet === true ? { shareSheet: true } : {};
       } else {
         const settings = await getSettings();

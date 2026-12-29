@@ -354,13 +354,18 @@ describe("GET /public/site", () => {
     expect(res.headers["cache-control"]).toBe(PUBLIC_CACHE_CONTROL);
     expect(Object.keys(res.body).sort()).toEqual(["analytics", "company", "socials"]);
     expect(Object.keys(res.body.company).sort()).toEqual([
+      "accountName",
+      "accountNumber",
       "address",
       "addressLine1",
       "addressLine2",
+      "bankName",
+      "branch",
       "description",
       "email",
       "gstin",
       "hours",
+      "ifsc",
       "legalName",
       "mapQuery",
       "name",
@@ -386,6 +391,11 @@ describe("GET /public/site", () => {
       region: "Haryana, India",
       mapQuery: "Plot No. 794, Sector 69, IMT Faridabad",
       gstin: "06ABCDE1234F1Z5",
+      bankName: "",
+      accountName: "",
+      accountNumber: "",
+      ifsc: "",
+      branch: "",
     });
     expect(res.body.socials).toEqual({
       instagram: "https://instagram.com/example",
@@ -418,6 +428,11 @@ describe("GET /public/site", () => {
         region: "",
         mapQuery: "",
         gstin: "",
+        bankName: "",
+        accountName: "",
+        accountNumber: "",
+        ifsc: "",
+        branch: "",
       });
       expect(res.body.socials).toEqual({});
       expect(res.body.analytics).toEqual({});

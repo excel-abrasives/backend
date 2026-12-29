@@ -76,6 +76,11 @@ describe("settings", () => {
       email: "",
       gstin: "",
       website: "",
+      bankName: "",
+      accountName: "",
+      accountNumber: "",
+      ifsc: "",
+      branch: "",
     });
     expect(Object.keys(res.body.contact).sort()).toEqual([
       "addressLine1",
@@ -139,11 +144,60 @@ describe("settings", () => {
         email: "info@example.com",
         gstin: "06ABCDE1234F1Z5",
         website: "https://www.excelabrasive.com",
+        bankName: "State Bank of India",
+        accountName: "Excel Abrasives Pvt Ltd",
+        accountNumber: "50200012345678",
+        ifsc: "SBIN0123456",
+        branch: "Faridabad",
       },
     });
     expect(companyUpdate.status).toBe(200);
     expect(companyUpdate.body.company.name).toBe("Excel Abrasives");
+    expect(companyUpdate.body.company.bankName).toBe("State Bank of India");
+    expect(companyUpdate.body.company.accountName).toBe("Excel Abrasives Pvt Ltd");
+    expect(companyUpdate.body.company.accountNumber).toBe("50200012345678");
+    expect(companyUpdate.body.company.ifsc).toBe("SBIN0123456");
+    expect(companyUpdate.body.company.branch).toBe("Faridabad");
     expect(companyUpdate.body.socials).toEqual({ instagram: "https://instagram.com/ea" });
+  });
+
+  it("rejects malformed bank details with 400 VALIDATION_ERROR", async () => {
+    const base = {
+      name: "Excel Abrasives",
+      legalName: "Excel Abrasives Pvt Ltd",
+      tagline: "Tagline",
+      description: "Description",
+      address: "Address",
+      phone: "Phone",
+      email: "info@example.com",
+      gstin: "06ABCDE1234F1Z5",
+      website: "https://www.excelabrasive.com",
+      bankName: "State Bank of India",
+      accountName: "Excel Abrasives Pvt Ltd",
+      accountNumber: "50200012345678",
+      ifsc: "SBIN0123456",
+      branch: "Faridabad",
+    };
+    for (const company of [
+      { ...base, ifsc: "SBIN123" },
+      { ...base, ifsc: "12340123456" },
+      { ...base, accountNumber: "123" },
+      { ...base, accountNumber: "5020 0012 3456" },
+    ]) {
+      const res = await withCookie(
+        request(app).patch("/api/v1/settings"),
+        adminCookie,
+        ORIGIN,
+      ).send({ company });
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_ERROR");
+    }
+    const ok = await withCookie(
+      request(app).patch("/api/v1/settings"),
+      adminCookie,
+      ORIGIN,
+    ).send({ company: { ...base, ifsc: "sbin0123456" } });
+    expect(ok.status).toBe(200);
   });
 
   it("rejects unknown keys and invalid shapes with 400 VALIDATION_ERROR", async () => {

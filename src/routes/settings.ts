@@ -19,6 +19,20 @@ const companySchema = z
     email: z.string().max(190),
     gstin: z.string().max(30),
     website: z.string().max(255),
+    bankName: z.string().max(120),
+    accountName: z.string().max(120),
+    accountNumber: z
+      .string()
+      .max(30)
+      .refine((v) => v === "" || /^\d{9,18}$/.test(v), "Account number must be 9-18 digits (or blank)"),
+    ifsc: z
+      .string()
+      .max(15)
+      .refine(
+        (v) => v === "" || /^[A-Za-z]{4}0[A-Za-z0-9]{6}$/.test(v),
+        "IFSC must look like ABCD0123456 (or blank)",
+      ),
+    branch: z.string().max(120),
   })
   .strict();
 
