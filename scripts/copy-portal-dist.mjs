@@ -85,19 +85,47 @@ function copyPortal(distDir) {
   console.log(`[portal] copied ${distDir} -> ${outDir}`);
 }
 
+const defaultSleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+
+/**
+ * Fetch the portal archive with bounded retries. GitHub's archive endpoint
+ * intermittently returns 503 while a freshly force-pushed branch archive is
+ * being generated, so transient HTTP/network failures must not fail the deploy.
+ */
+export async function fetchWithRetry(
+  url,
+  { fetchImpl = fetch, attempts = 5, baseDelayMs = 3000, sleep = defaultSleep } = {},
+) {
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const res = await fetchImpl(url, { redirect: "follow" });
+      if (res.ok) return res;
+      lastError = new Error(
+        `portal dist download failed: HTTP ${res.status} (${url}). ` +
+          `Check the staff-portal CI publish-dist job ran for this ref.`,
+      );
+    } catch (err) {
+      lastError = err;
+    }
+    if (attempt < attempts) {
+      const waitMs = baseDelayMs * 2 ** (attempt - 1);
+      console.log(
+        `[portal] download attempt ${attempt}/${attempts} failed (${lastError.message}); retrying in ${waitMs}ms`,
+      );
+      await sleep(waitMs);
+    }
+  }
+  throw lastError;
+}
+
 async function fetchPublishedDist() {
   const ref = process.env.PORTAL_DIST_REF || "portal-dist";
   const archiveUrl = archiveUrlForRef(ref);
   const workDir = mkdtempSync(join(tmpdir(), "ea-portal-"));
   console.log(`[portal] sibling build not found; downloading ${archiveUrl} (ref: ${ref})`);
   try {
-    const res = await fetch(archiveUrl, { redirect: "follow" });
-    if (!res.ok) {
-      throw new Error(
-        `portal dist download failed: HTTP ${res.status} (${archiveUrl}). ` +
-          `Check the staff-portal CI publish-dist job ran for ref ${ref}.`,
-      );
-    }
+    const res = await fetchWithRetry(archiveUrl);
     const contentLength = Number(res.headers.get("content-length") ?? "");
     if (Number.isFinite(contentLength) && contentLength > MAX_ARCHIVE_BYTES) {
       throw new Error(
