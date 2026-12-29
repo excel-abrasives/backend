@@ -564,9 +564,8 @@ export function createProformasRouter(): Router {
           throw conflict("Only draft proformas can be issued");
         }
 
-        const settings = await getSettings(tx);
         const now = new Date();
-        const allocated = await allocatePiNo(tx, settings.piNumbering, now);
+        const allocated = await allocatePiNo(tx, req.auth!.user.name, now);
         const shareToken = randomBytes(32).toString("base64url");
 
         const updated = await tx.proforma.update({

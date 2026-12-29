@@ -72,7 +72,7 @@ describe("fetchWithRetry", () => {
       status,
       headers: { get: () => null },
       arrayBuffer: async () => new ArrayBuffer(0),
-    }) as Response;
+    }) as unknown as Response;
 
   it("retries transient 503s and returns the first ok response", async () => {
     const statuses = [503, 503, 200];

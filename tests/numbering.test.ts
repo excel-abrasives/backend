@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { fiscalYearFor, formatPiNo } from "../src/services/numbering.js";
+import {
+  fiscalYearFor,
+  formatPiNo,
+  piCounterKeyFor,
+  piInitialsFor,
+  piPrefixFor,
+} from "../src/services/numbering.js";
 
 describe("PI numbering helpers", () => {
   it("computes Indian fiscal years in IST (April–March)", () => {
@@ -14,13 +20,23 @@ describe("PI numbering helpers", () => {
     expect(fiscalYearFor(new Date("2025-12-31T19:00:00.000Z"), 1)).toBe("2026-27");
   });
 
-  it("formats pi_no from template with padding and FY substitution", () => {
-    expect(formatPiNo("EA/PI/{FY}/{SEQ}", "2026-27", 1, 4)).toBe("EA/PI/2026-27/0001");
-    expect(formatPiNo("EA/PI/{FY}/{SEQ}", "2026-27", 12345, 4)).toBe(
-      "EA/PI/2026-27/12345",
-    );
-    expect(formatPiNo("INV-{FY}-{SEQ}-{SEQ}", "2026-27", 7, 5)).toBe(
-      "INV-2026-27-00007-00007",
-    );
+  it("derives issuer initials from the creator name", () => {
+    expect(piInitialsFor("Test User")).toBe("TU");
+    expect(piInitialsFor("Test Sales Exec")).toBe("TSE");
+    expect(piInitialsFor("Atherban Das")).toBe("AD");
+    expect(piInitialsFor("Raj")).toBe("RA");
+    expect(piInitialsFor("A")).toBe("AX");
+    expect(piInitialsFor("")).toBe("ZZ");
+    expect(piInitialsFor("  mary-jane   watson  ")).toBe("MJW");
+    expect(piInitialsFor("One Two Three Four")).toBe("OTT");
+  });
+
+  it("formats EA-PI-{initials}-{YYYYMMDD}-{seq} numbers and counter keys", () => {
+    expect(formatPiNo("TU", "20261229", 1)).toBe("EA-PI-TU-20261229-0001");
+    expect(formatPiNo("TSE", "20261229", 12345)).toBe("EA-PI-TSE-20261229-12345");
+    const now = new Date("2026-12-29T09:30:00.000Z"); // 15:00 IST same day
+    expect(piPrefixFor("Test User", now)).toBe("EA-PI-TU-20261229");
+    expect(piCounterKeyFor("Test User", now)).toBe("TU261229");
+    expect(piCounterKeyFor("Test Sales Exec", now)).toHaveLength(9);
   });
 });

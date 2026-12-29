@@ -7,4 +7,13 @@ export declare function validateTarListing(
   typeLines?: string | readonly string[],
 ): void;
 export declare function archiveUrlForRef(ref: string): string;
+export declare function fetchWithRetry(
+  url: string,
+  options?: {
+    fetchImpl?: (url: string, init?: { redirect?: string }) => Promise<Response>;
+    attempts?: number;
+    baseDelayMs?: number;
+    sleep?: (ms: number) => Promise<void>;
+  },
+): Promise<Response>;
 export declare function main(): Promise<void>;

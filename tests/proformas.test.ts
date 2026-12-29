@@ -6,7 +6,7 @@ import { createApp } from "../src/app.js";
 import { config } from "../src/config.js";
 import { prisma } from "../src/db.js";
 import { newId } from "../src/lib/ulid.js";
-import { fiscalYearFor } from "../src/services/numbering.js";
+import { fiscalYearFor, piCounterKeyFor, piPrefixFor } from "../src/services/numbering.js";
 import { listFiles } from "../src/services/storage.js";
 import { resetDb } from "./db.js";
 import { withCookie, login, createUserDirect } from "./helpers.ts";
@@ -135,8 +135,8 @@ async function createIssued(
 }
 
 async function currentCounter(): Promise<number> {
-  const fy = fiscalYearFor(new Date(), 4);
-  const row = await prisma.piCounter.findUnique({ where: { fiscalYear: fy } });
+  const key = piCounterKeyFor(exec1Name, new Date());
+  const row = await prisma.piCounter.findUnique({ where: { fiscalYear: key } });
   return row?.lastNo ?? 0;
 }
 
@@ -1387,7 +1387,7 @@ describe("POST /api/v1/proformas/:id/issue", () => {
     const issued = await issueProforma(exec1Cookie, id);
     expect(issued.status).toBe(200);
     const fy = fiscalYearFor(new Date(), 4);
-    const expectedPiNo = `EA/PI/${fy}/${String(counterBefore + 1).padStart(4, "0")}`;
+    const expectedPiNo = `${piPrefixFor(exec1Name, new Date())}-${String(counterBefore + 1).padStart(4, "0")}`;
     expect(issued.body).toMatchObject({
       id,
       piNo: expectedPiNo,
@@ -1449,7 +1449,7 @@ describe("POST /api/v1/proformas/:id/issue", () => {
     }
     expect(new Set(piNos).size).toBe(5);
     const seqs = piNos
-      .map((piNo) => Number(piNo.split("/").pop()))
+      .map((piNo) => Number(piNo.split("-").pop()))
       .sort((a, b) => a - b);
     expect(seqs).toEqual([
       counterBefore + 1,
@@ -1458,12 +1458,12 @@ describe("POST /api/v1/proformas/:id/issue", () => {
       counterBefore + 4,
       counterBefore + 5,
     ]);
-    expect(piNos.every((piNo) => piNo.startsWith(`EA/PI/${fy}/`))).toBe(true);
+    expect(piNos.every((piNo) => piNo.startsWith(piPrefixFor(exec1Name, new Date())))).toBe(true);
     expect(await currentCounter()).toBe(counterBefore + 5);
     expect(await listFiles("pi")).toEqual([]);
   });
 
-  it("respects custom settings.piNumbering format and padding", async () => {
+  it("ignores legacy piNumbering settings; numbers encode issuer initials and IST date", async () => {
     const fy = fiscalYearFor(new Date(), 4);
     await prisma.setting.upsert({
       where: { key: "piNumbering" },
@@ -1482,7 +1482,7 @@ describe("POST /api/v1/proformas/:id/issue", () => {
       const issued = await issueProforma(exec1Cookie, created.body.id as string);
       expect(issued.status).toBe(200);
       expect(issued.body.piNo).toBe(
-        `EX-${fy}-${String(counterBefore + 1).padStart(5, "0")}`,
+        `${piPrefixFor(exec1Name, new Date())}-${String(counterBefore + 1).padStart(4, "0")}`,
       );
       expect(issued.body.fiscalYear).toBe(fy);
       expect(issued.body.shareToken).toHaveLength(43);
@@ -1496,7 +1496,7 @@ describe("POST /api/v1/proformas/:id/issue", () => {
     const issuedAfter = await issueProforma(exec1Cookie, afterRestore.body.id as string);
     expect(issuedAfter.status).toBe(200);
     expect(issuedAfter.body.piNo).toBe(
-      `EA/PI/${fy}/${String(counterAfter + 1).padStart(4, "0")}`,
+      `${piPrefixFor(exec1Name, new Date())}-${String(counterAfter + 1).padStart(4, "0")}`,
     );
   });
 });
@@ -1944,7 +1944,7 @@ describe("P1 hardening: proforma row locks", () => {
     expect(winner.body.status).toBe("ISSUED");
     expect(loser.body.error.code).toBe("CONFLICT");
     expect(loser.body.error.message).toBe("Only draft proformas can be issued");
-    expect(winner.body.piNo).toMatch(/^EA\/PI\//);
+    expect(winner.body.piNo).toMatch(/^EA-PI-/);
     expect(winner.body.shareToken).toHaveLength(43);
 
     expect(await currentCounter()).toBe(before + 1);
