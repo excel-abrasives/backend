@@ -71,7 +71,6 @@ async function seedSettings(): Promise<{ inserted: number; skipped: number }> {
     },
     socials: {},
     analytics: {},
-    enquiryRecipients: ["sales@excelabrasive.com"],
     payment: {
       upiVpa: process.env.UPI_VPA || "",
       payeeName: process.env.UPI_PAYEE_NAME || "",

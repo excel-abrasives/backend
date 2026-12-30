@@ -60,8 +60,6 @@ const socialsSchema = z
 
 const analyticsSchema = z.record(z.string(), z.unknown());
 
-const recipientsSchema = z.array(z.string().trim().email().max(190)).min(1);
-
 const paymentSchema = z
   .object({
     upiVpa: z.string().max(255),
@@ -91,7 +89,6 @@ const patchSchema = z
     contact: contactSchema.optional(),
     socials: socialsSchema.optional(),
     analytics: analyticsSchema.optional(),
-    enquiryRecipients: recipientsSchema.optional(),
     payment: paymentSchema.optional(),
     piNumbering: piNumberingSchema.optional(),
     taxDefaults: taxDefaultsSchema.optional(),

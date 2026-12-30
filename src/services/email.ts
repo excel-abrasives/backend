@@ -1,32 +1,9 @@
 import pino from "pino";
 import { config } from "../config.js";
-import { prisma } from "../db.js";
-
-export const DEFAULT_ENQUIRY_RECIPIENTS = ["sales@excelabrasive.com"];
 
 export interface EmailLogger {
   info(obj: object, msg?: string): void;
   error(obj: object, msg?: string): void;
-}
-
-export interface EnquiryEmailInput {
-  id: string;
-  name: string;
-  company: string | null;
-  phone: string;
-  email: string | null;
-  product: { name: string; slug: string } | null;
-  message: string;
-  sourcePage: string | null;
-  createdAt: Date;
-}
-
-export interface EnquiryEmailDeps {
-  fetch?: typeof globalThis.fetch;
-  apiKey?: string;
-  mailFrom?: string;
-  recipients?: string[];
-  log?: EmailLogger;
 }
 
 const defaultLog: EmailLogger = pino({
@@ -77,97 +54,6 @@ async function sendResendEmail(
 /** Strip CR/LF and collapse whitespace from values interpolated into email subjects. */
 export function sanitizeSubjectText(value: string): string {
   return value.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
-}
-
-/** Parse settings.enquiryRecipients; any missing/invalid/empty value falls back to the default. */
-export function parseEnquiryRecipients(value: unknown): string[] {
-  let raw: unknown = value;
-  if (typeof raw === "string") {
-    try {
-      raw = JSON.parse(raw) as unknown;
-    } catch {
-      raw = null;
-    }
-  }
-  if (Array.isArray(raw)) {
-    const list = raw
-      .filter((v): v is string => typeof v === "string" && v.trim() !== "")
-      .map((v) => v.trim());
-    if (list.length > 0) return list;
-  }
-  return [...DEFAULT_ENQUIRY_RECIPIENTS];
-}
-
-async function resolveRecipients(deps: EnquiryEmailDeps): Promise<string[]> {
-  if (deps.recipients !== undefined) return parseEnquiryRecipients(deps.recipients);
-  try {
-    const row = await prisma.setting.findUnique({ where: { key: "enquiryRecipients" } });
-    return parseEnquiryRecipients(row?.value);
-  } catch {
-    return [...DEFAULT_ENQUIRY_RECIPIENTS];
-  }
-}
-
-function buildEmailText(input: EnquiryEmailInput): string {
-  const lines = [
-    "New enquiry from the Excel Abrasives website",
-    "",
-    `Enquiry ID: ${input.id}`,
-    `Name: ${input.name}`,
-    `Company: ${input.company ?? "-"}`,
-    `Phone: ${input.phone}`,
-    `Email: ${input.email ?? "-"}`,
-    `Product: ${input.product ? `${input.product.name} (${input.product.slug})` : "-"}`,
-    `Source page: ${input.sourcePage ?? "-"}`,
-    `Created at (UTC): ${input.createdAt.toISOString()}`,
-    "",
-    "Message:",
-    input.message,
-  ];
-  return lines.join("\n");
-}
-
-/**
- * Best-effort enquiry alert email via Resend.
- * Never throws: missing config logs a skip line, network/API failures are logged and swallowed.
- */
-export async function sendEnquiryEmail(
-  input: EnquiryEmailInput,
-  deps: EnquiryEmailDeps = {},
-): Promise<void> {
-  const log = deps.log ?? defaultLog;
-  const apiKey = (deps.apiKey ?? config.RESEND_API_KEY ?? "").trim();
-  const mailFrom = (deps.mailFrom ?? config.MAIL_FROM ?? "").trim();
-
-  if (!apiKey || !mailFrom) {
-    log.info({ enquiryId: input.id }, "enquiry email skipped: Resend not configured");
-    return;
-  }
-
-  const recipients = await resolveRecipients(deps);
-  const fetchFn = deps.fetch ?? globalThis.fetch;
-  const subjectPart = (value: string) => sanitizeSubjectText(value);
-  const subject = `New enquiry: ${subjectPart(input.name)}${
-    input.company ? ` (${subjectPart(input.company)})` : ""
-  }`.slice(0, 200);
-  const text = buildEmailText(input);
-
-  const result = await sendResendEmail(fetchFn, apiKey, {
-    from: mailFrom,
-    to: recipients,
-    subject,
-    text,
-    ...(input.email ? { reply_to: input.email } : {}),
-  });
-  if (!result.ok) {
-    if (result.err !== undefined) {
-      log.error({ err: result.err, enquiryId: input.id }, "enquiry email failed");
-    } else {
-      log.error({ enquiryId: input.id, status: result.status }, "enquiry email failed");
-    }
-    return;
-  }
-  log.info({ enquiryId: input.id, recipientCount: recipients.length }, "enquiry email sent");
 }
 
 export interface ProformaEmailAttachment {

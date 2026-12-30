@@ -60,7 +60,6 @@ describe("settings", () => {
       "analytics",
       "company",
       "contact",
-      "enquiryRecipients",
       "payment",
       "piNumbering",
       "socials",
@@ -94,7 +93,6 @@ describe("settings", () => {
     ]);
     expect(res.body.socials).toEqual({});
     expect(res.body.analytics).toEqual({});
-    expect(res.body.enquiryRecipients).toEqual([]);
     expect(res.body.payment).toEqual({ upiVpa: "", payeeName: "" });
     expect(res.body.piNumbering).toEqual({
       format: "EA/PI/{FY}/{SEQ}",
@@ -107,13 +105,11 @@ describe("settings", () => {
   it("PATCH validates known keys/shapes, upserts and returns merged; audit stores keys only", async () => {
     const res = await withCookie(request(app).patch("/api/v1/settings"), adminCookie, ORIGIN).send({
       socials: { instagram: "https://instagram.com/ea" },
-      enquiryRecipients: ["sales@example.com"],
       piNumbering: { format: "EA/{FY}/{SEQ}", fyStartMonth: 4, seqPadding: 5 },
       taxDefaults: { defaultGstPct: 12, stateCode: "07" },
     });
     expect(res.status).toBe(200);
     expect(res.body.socials).toEqual({ instagram: "https://instagram.com/ea" });
-    expect(res.body.enquiryRecipients).toEqual(["sales@example.com"]);
     expect(res.body.piNumbering.seqPadding).toBe(5);
     expect(res.body.taxDefaults).toEqual({ defaultGstPct: 12, stateCode: "07" });
 
@@ -123,7 +119,7 @@ describe("settings", () => {
     });
     expect(auditRow).toBeTruthy();
     expect(auditRow!.meta).toEqual({
-      keys: ["socials", "enquiryRecipients", "piNumbering", "taxDefaults"],
+      keys: ["socials", "piNumbering", "taxDefaults"],
     });
     const metaText = JSON.stringify(auditRow!.meta);
     expect(metaText).not.toContain("sales@example.com");
@@ -212,8 +208,6 @@ describe("settings", () => {
       { company: { name: "only-name" } },
       { contact: { phone: 123 } },
       { socials: { tiktok: "https://tiktok.com/x" } },
-      { enquiryRecipients: [] },
-      { enquiryRecipients: ["not-an-email"] },
       { piNumbering: { format: "x", fyStartMonth: 13, seqPadding: 4 } },
       { piNumbering: { format: "", fyStartMonth: 4, seqPadding: 4 } },
       { taxDefaults: { defaultGstPct: 101, stateCode: "06" } },

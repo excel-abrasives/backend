@@ -1,4 +1,4 @@
-import { Router, type Request } from "express";
+import { Router } from "express";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { config } from "../config.js";
@@ -22,7 +22,6 @@ import {
   serializeProductCard,
   serializeProductDetail,
 } from "../services/catalogue.js";
-import { sendEnquiryEmail, type EmailLogger } from "../services/email.js";
 import { notifyPaymentClaimRaised } from "../services/notifications.js";
 import { amountDue as computeAmountDue, computePaid, formatQty } from "../services/proformas.js";
 import { sendPushToUsers } from "../services/push.js";
@@ -100,15 +99,6 @@ const payInclude = {
   customer: { select: { name: true } },
   payments: { select: { amount: true, status: true } },
 } satisfies Prisma.ProformaInclude;
-
-function emailLogger(req: Request): EmailLogger | undefined {
-  const log = req.log;
-  if (!log) return undefined;
-  return {
-    info: (obj, msg) => log.info(obj, msg),
-    error: (obj, msg) => log.error(obj, msg),
-  };
-}
 
 async function requireTurnstile(
   tokenInput: string | undefined,
@@ -374,16 +364,14 @@ export function createPublicRouter(
         }
 
         // 3. productId may reference any existing product (public or hidden).
-        let product: { name: string; slug: string } | null = null;
         if (productId !== null) {
           const found = await prisma.product.findUnique({
             where: { id: productId },
-            select: { name: true, slug: true },
+            select: { id: true },
           });
           if (!found) {
             throw validationError("Validation failed", { productId: "Unknown product" });
           }
-          product = found;
         }
 
         // 4. Store enquiry with HMAC-hashed IP (never the raw IP).
@@ -411,29 +399,7 @@ export function createPublicRouter(
           select: { id: true, createdAt: true },
         });
 
-        // 5. Best-effort email alert; failure never loses the enquiry or changes the 201.
-        try {
-          const log = emailLogger(req);
-          await sendEnquiryEmail(
-            {
-              id: created.id,
-              name: body.name,
-              company,
-              phone: body.phone,
-              email,
-              product,
-              message: body.message,
-              sourcePage,
-              createdAt: created.createdAt,
-            },
-            log ? { log } : {},
-          );
-        } catch (err) {
-          const log = emailLogger(req);
-          if (log) log.error({ err, enquiryId: created.id }, "enquiry email failed");
-          else console.error("enquiry email failed", err);
-        }
-
+        // No email alert: enquiries are worked from the portal/dashboard only (D-63).
         res.status(201).json({ id: created.id });
       } catch (err) {
         next(err);

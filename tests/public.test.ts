@@ -55,7 +55,6 @@ const siteSettings = [
   },
   { key: "socials", value: { instagram: "https://instagram.com/example", linkedin: "https://linkedin.com/company/example" } },
   { key: "analytics", value: { ga4Id: "G-TEST123" } },
-  { key: "enquiryRecipients", value: ["sales@excelabrasive.com"] },
 ];
 
 async function createProduct(input: {

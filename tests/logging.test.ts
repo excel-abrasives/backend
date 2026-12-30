@@ -7,7 +7,6 @@ import { newId } from "../src/lib/ulid.js";
 import { Prisma } from "@prisma/client";
 import {
   sendDigestEmail,
-  sendEnquiryEmail,
   sendProformaEmail,
   type EmailLogger,
 } from "../src/services/email.js";
@@ -146,26 +145,6 @@ describe("P7 hardening: share tokens and email addresses never logged", () => {
     const fetchMock = async () =>
       new Response(JSON.stringify({ id: "email_ok" }), { status: 200 });
 
-    await sendEnquiryEmail(
-      {
-        id: "01JLOGTESTENQUIRY0000000001",
-        name: "Buyer",
-        company: "Acme",
-        phone: "9999900000",
-        email: "buyer@example.com",
-        product: null,
-        message: "Hello",
-        sourcePage: null,
-        createdAt: new Date("2026-12-17T09:30:00.000Z"),
-      },
-      {
-        fetch: fetchMock as unknown as typeof fetch,
-        apiKey: "re_test_key",
-        mailFrom: "Excel <sales@excelabrasive.com>",
-        recipients: ["ops@example.com", "sales@example.com"],
-        log,
-      },
-    );
     await sendProformaEmail(
       {
         piNo: "EA/PI/2026-27/0001",
@@ -215,12 +194,8 @@ describe("P7 hardening: share tokens and email addresses never logged", () => {
       expect(serialized).not.toContain(email);
     }
     const sentLogs = entries.filter((e) => e.msg?.endsWith("email sent"));
-    expect(sentLogs.length).toBe(3);
-    expect(sentLogs[0]!.obj).toMatchObject({
-      enquiryId: "01JLOGTESTENQUIRY0000000001",
-      recipientCount: 2,
-    });
-    expect(sentLogs[1]!.obj).toMatchObject({ piNo: "EA/PI/2026-27/0001", recipientCount: 1 });
-    expect(sentLogs[2]!.obj).toMatchObject({ recipientCount: 2 });
+    expect(sentLogs.length).toBe(2);
+    expect(sentLogs[0]!.obj).toMatchObject({ piNo: "EA/PI/2026-27/0001", recipientCount: 1 });
+    expect(sentLogs[1]!.obj).toMatchObject({ recipientCount: 2 });
   });
 });
