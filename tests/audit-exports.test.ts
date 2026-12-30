@@ -621,10 +621,11 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       {
         resource: "customers",
         header:
-          "id,name,contactPerson,mobile,email,billingAddress,gstin,stateCode,dispatchRule,advancePctDefault,creditLimit,creditDays,isActive,createdAt,contact2Name,contact2Mobile,contact2Email,preferredTransport",
+          "name,owner,contactPerson,mobile,email,billingAddress,gstin,stateCode,dispatchRule,advancePctDefault,creditLimit,creditDays,isActive,createdAt,contact2Name,contact2Mobile,contact2Email,preferredTransport",
         mustContain: [
-          customer1Id,
-          customer2Id,
+          "Beta Traders",
+          "Exec One",
+          "Exec Two",
           '"Acme, ""Steel""\nWorks"',
           '"Line1, ""Block""\nFaridabad"',
           "50.00",
@@ -640,10 +641,9 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       {
         resource: "proformas",
         header:
-          "id,piNo,fiscalYear,status,revisionNo,customerId,customerName,dispatchRule,requiredAdvancePct,subtotal,discountTotal,taxTotal,total,issuedAt,createdAt",
+          "piNo,fiscalYear,status,revisionNo,customerName,dispatchRule,requiredAdvancePct,subtotal,discountTotal,taxTotal,total,issuedAt,createdAt",
         mustContain: [
-          pi1Id,
-          pi2Id,
+          "Beta Traders",
           "EA/PI/2026-27/0001",
           "1180.00",
           "2026-02-05T09:00:00.000Z",
@@ -654,10 +654,10 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       {
         resource: "payments",
         header:
-          "id,proformaId,piNo,customerId,customerName,amount,mode,reference,paidOn,source,status,createdById,createdByName,approvedById,approvedByName,decidedAt,rejectionReason,createdAt",
+          "piNo,customerName,amount,mode,reference,paidOn,source,status,createdByName,approvedByName,decidedAt,rejectionReason,createdAt",
         mustContain: [
-          payment1Id,
-          payment2Id,
+          "Exec One",
+          "Admin",
           "590.00",
           "2026-02-06",
           "2026-02-06T12:00:00.000Z",
@@ -669,24 +669,23 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       {
         resource: "dispatch",
         header:
-          "id,proformaId,piNo,customerId,customerName,dispatchedAt,dispatchRef,transport,notes,markedById,markedByName,createdAt,item,qty,unit",
+          "piNo,customerName,dispatchedAt,dispatchRef,transport,notes,markedByName,createdAt,item,qty,unit",
         mustContain: [
-          dispatch1Id,
           "DISP/1",
           '"DISP/1, ""A"""',
           '"Truck\nFast"',
           '"Line1\r\nLine2"',
-          adminId,
+          "Admin",
         ],
         rows: 1,
       },
       {
         resource: "visits",
         header:
-          "id,execId,execName,customerId,placeName,lat,lng,accuracyM,notes,checkedInAt,checkedOutAt,receivedAt,photoCount,createdAt",
+          "execName,customerName,placeName,lat,lng,accuracyM,notes,checkedInAt,checkedOutAt,receivedAt,photoCount,createdAt",
         mustContain: [
-          visit1Id,
-          visit2Id,
+          "Exec One",
+          "Exec Two",
           "28.4089123",
           "77.3177894",
           "12.50",
@@ -747,8 +746,8 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       ORIGIN,
     );
     expect(res.status).toBe(200);
-    expect(res.text).toContain(customer1Id);
-    expect(res.text).not.toContain(customer2Id);
+    expect(res.text).toContain("9876500001");
+    expect(res.text).not.toContain("9876500002");
     let auditRow = await prisma.auditLog.findFirst({
       where: { action: "export.customers" },
     });
@@ -765,8 +764,8 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       ORIGIN,
     );
     expect(res.status).toBe(200);
-    expect(res.text).not.toContain(pi1Id);
-    expect(res.text).toContain(pi2Id);
+    expect(res.text).not.toContain("EA/PI/2026-27/0001");
+    expect(res.text).toContain("Beta Traders");
 
     // payments createdAt
     res = await withCookie(
@@ -775,8 +774,8 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       ORIGIN,
     );
     expect(res.status).toBe(200);
-    expect(res.text).toContain(payment1Id);
-    expect(res.text).not.toContain(payment2Id);
+    expect(res.text).toContain("590.00");
+    expect(res.text).not.toContain("2026-03-07");
 
     // dispatch createdAt
     res = await withCookie(
@@ -785,7 +784,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       ORIGIN,
     );
     expect(res.status).toBe(200);
-    expect(res.text).toContain(dispatch1Id);
+    expect(res.text).toContain("DISP/1");
 
     res = await withCookie(
       request(app).get(`${API}/exports/dispatch.csv?from=2026-02-11`),
@@ -793,7 +792,7 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       ORIGIN,
     );
     expect(res.status).toBe(200);
-    expect(res.text).not.toContain(dispatch1Id);
+    expect(res.text).not.toContain("DISP/1");
 
     // visits filtered on checkedInAt (not createdAt/receivedAt)
     res = await withCookie(
@@ -802,8 +801,8 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       ORIGIN,
     );
     expect(res.status).toBe(200);
-    expect(res.text).toContain(visit1Id);
-    expect(res.text).not.toContain(visit2Id);
+    expect(res.text).toContain("Exec One");
+    expect(res.text).not.toContain("Exec Two");
     auditRow = await prisma.auditLog.findFirst({
       where: { action: "export.visits" },
     });
@@ -842,9 +841,9 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       ORIGIN,
     );
     expect(customersRes.status).toBe(200);
-    expect(customersRes.text).toContain(ownedCustomerId);
-    expect(customersRes.text).not.toContain(customer1Id);
-    expect(customersRes.text).not.toContain(customer2Id);
+    expect(customersRes.text).toContain("Scoped Export Customer");
+    expect(customersRes.text).not.toContain("9876500001");
+    expect(customersRes.text).not.toContain("Beta Traders");
 
     const proformasRes = await withCookie(
       request(app).get(`${API}/exports/proformas.csv`),
@@ -852,8 +851,8 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       ORIGIN,
     );
     expect(proformasRes.status).toBe(200);
-    expect(proformasRes.text).not.toContain(pi1Id);
-    expect(proformasRes.text).not.toContain(pi2Id);
+    expect(proformasRes.text).not.toContain("EA/PI/2026-27/0001");
+    expect(proformasRes.text).not.toContain("Beta Traders");
 
     const paymentsRes = await withCookie(
       request(app).get(`${API}/exports/payments.csv`),
@@ -861,8 +860,8 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       ORIGIN,
     );
     expect(paymentsRes.status).toBe(200);
-    expect(paymentsRes.text).not.toContain(payment1Id);
-    expect(paymentsRes.text).not.toContain(payment2Id);
+    expect(paymentsRes.text).not.toContain("590.00");
+    expect(paymentsRes.text).not.toContain("2026-03-07");
 
     const visitsRes = await withCookie(
       request(app).get(`${API}/exports/visits.csv`),
@@ -870,8 +869,8 @@ describe("GET /api/v1/exports/:resource.csv", () => {
       ORIGIN,
     );
     expect(visitsRes.status).toBe(200);
-    expect(visitsRes.text).not.toContain(visit1Id);
-    expect(visitsRes.text).not.toContain(visit2Id);
+    expect(visitsRes.text).not.toContain("Exec One");
+    expect(visitsRes.text).not.toContain("Exec Two");
   });
 
   it("returns 404 for unknown resources/bad paths and 400 for bad query", async () => {
@@ -959,7 +958,7 @@ describe("P2 hardening: CSV formula injection", () => {
     expect(res.status).toBe(200);
     const line = res.text
       .split("\r\n")
-      .find((row) => row.includes(created.body.id as string));
+      .find((row) => row.includes("9876500099"));
     expect(line).toBeTruthy();
     expect(line).toContain('"\'=HYPERLINK(""http://evil"",""x"")"');
   });

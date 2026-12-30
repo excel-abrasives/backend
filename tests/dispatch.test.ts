@@ -1327,9 +1327,9 @@ describe("Partial dispatch, transporter snapshot and per-line quantities", () =>
     );
     expect(csv.status).toBe(200);
     expect(csv.text.split(/\r?\n/)[0]).toBe(
-      "id,proformaId,piNo,customerId,customerName,dispatchedAt,dispatchRef,transport,notes,markedById,markedByName,createdAt,item,qty,unit",
+      "piNo,customerName,dispatchedAt,dispatchRef,transport,notes,markedByName,createdAt,item,qty,unit",
     );
-    const rows = csv.text.split(/\r?\n/).filter((line) => line.includes(pi.id));
+    const rows = csv.text.split(/\r?\n/).filter((line) => line.includes("CSV-REF"));
     expect(rows).toHaveLength(2);
     expect(rows[0]).toContain("CSV Line One");
     expect(rows[0]).toContain("1.000");

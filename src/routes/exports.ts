@@ -33,8 +33,8 @@ const querySchema = z
 
 const HEADERS: Record<ExportResource, readonly string[]> = {
   customers: [
-    "id",
     "name",
+    "owner",
     "contactPerson",
     "mobile",
     "email",
@@ -53,12 +53,10 @@ const HEADERS: Record<ExportResource, readonly string[]> = {
     "preferredTransport",
   ],
   proformas: [
-    "id",
     "piNo",
     "fiscalYear",
     "status",
     "revisionNo",
-    "customerId",
     "customerName",
     "dispatchRule",
     "requiredAdvancePct",
@@ -70,10 +68,7 @@ const HEADERS: Record<ExportResource, readonly string[]> = {
     "createdAt",
   ],
   payments: [
-    "id",
-    "proformaId",
     "piNo",
-    "customerId",
     "customerName",
     "amount",
     "mode",
@@ -81,25 +76,19 @@ const HEADERS: Record<ExportResource, readonly string[]> = {
     "paidOn",
     "source",
     "status",
-    "createdById",
     "createdByName",
-    "approvedById",
     "approvedByName",
     "decidedAt",
     "rejectionReason",
     "createdAt",
   ],
   dispatch: [
-    "id",
-    "proformaId",
     "piNo",
-    "customerId",
     "customerName",
     "dispatchedAt",
     "dispatchRef",
     "transport",
     "notes",
-    "markedById",
     "markedByName",
     "createdAt",
     "item",
@@ -107,10 +96,8 @@ const HEADERS: Record<ExportResource, readonly string[]> = {
     "unit",
   ],
   visits: [
-    "id",
-    "execId",
     "execName",
-    "customerId",
+    "customerName",
     "placeName",
     "lat",
     "lng",
@@ -156,11 +143,12 @@ async function buildRows(
             select: { name: true, mobile: true, email: true },
           },
           preferredTransport: { select: { name: true } },
+          owner: { select: { name: true } },
         },
       });
       return rows.map((r) => [
-        r.id,
         r.name,
+        r.owner?.name ?? "Unassigned",
         r.contacts[0]?.name ?? null,
         r.mobile,
         r.email,
@@ -186,12 +174,10 @@ async function buildRows(
         include: { customer: { select: { name: true } } },
       });
       return rows.map((r) => [
-        r.id,
         r.piNo,
         r.fiscalYear,
         r.status,
         r.revisionNo,
-        r.customerId,
         r.customer.name,
         r.dispatchRule,
         formatMoneyNullable(r.requiredAdvancePct),
@@ -210,15 +196,12 @@ async function buildRows(
         include: {
           proforma: { select: { piNo: true } },
           customer: { select: { name: true } },
-          creator: { select: { id: true, name: true } },
-          approver: { select: { id: true, name: true } },
+          creator: { select: { name: true } },
+          approver: { select: { name: true } },
         },
       });
       return rows.map((r) => [
-        r.id,
-        r.proformaId,
         r.proforma.piNo,
-        r.customerId,
         r.customer.name,
         formatMoney(r.amount),
         r.mode,
@@ -226,9 +209,7 @@ async function buildRows(
         dateOnly(r.paidOn),
         r.source,
         r.status,
-        r.creator?.id ?? null,
         r.creator?.name ?? null,
-        r.approver?.id ?? null,
         r.approver?.name ?? null,
         iso(r.decidedAt),
         r.rejectionReason,
@@ -243,11 +224,10 @@ async function buildRows(
           proforma: {
             select: {
               piNo: true,
-              customerId: true,
               customer: { select: { name: true } },
             },
           },
-          marker: { select: { id: true, name: true } },
+          marker: { select: { name: true } },
           items: {
             orderBy: [
               { proformaItem: { sortIndex: "asc" } },
@@ -261,16 +241,12 @@ async function buildRows(
       });
       return rows.flatMap((r) => {
         const base = [
-          r.id,
-          r.proformaId,
           r.proforma.piNo,
-          r.proforma.customerId,
           r.proforma.customer.name,
           r.dispatchedAt.toISOString(),
           r.dispatchRef,
           r.transport,
           r.notes,
-          r.marker.id,
           r.marker.name,
           r.createdAt.toISOString(),
         ];
@@ -288,15 +264,14 @@ async function buildRows(
         where: { ...(range ? { checkedInAt: range } : {}), ...visitScopeWhere(auth) },
         orderBy: [{ checkedInAt: "asc" }, { id: "asc" }],
         include: {
-          exec: { select: { id: true, name: true } },
+          exec: { select: { name: true } },
+          customer: { select: { name: true } },
           _count: { select: { photos: true } },
         },
       });
       return rows.map((r) => [
-        r.id,
-        r.execId,
         r.exec.name,
-        r.customerId,
+        r.customer?.name ?? null,
         r.placeName,
         r.lat.toString(),
         r.lng.toString(),
