@@ -109,6 +109,29 @@ export function createAdminEnquiriesRouter(): Router {
     }
   });
 
+  router.delete("/closed", async (req, res, next) => {
+    try {
+      const deleted = await prisma.$transaction(async (tx) => {
+        const result = await tx.enquiry.deleteMany({ where: { status: "CLOSED" } });
+        await audit(
+          {
+            ...auditActor(req),
+            action: "enquiry.closed_cleared",
+            entityType: "enquiry",
+            entityId: null,
+            meta: { deleted: result.count },
+          },
+          tx,
+        );
+        return result.count;
+      });
+
+      res.status(200).json({ deleted });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.patch("/:id", validateBody(patchSchema), async (req, res, next) => {
     try {
       const id = param(req, "id");

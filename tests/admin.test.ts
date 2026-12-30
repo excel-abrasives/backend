@@ -1165,6 +1165,77 @@ describe("admin enquiries", () => {
     ).send({ status: "INVALID" });
     expect(badPatch.status).toBe(400);
   });
+
+  it("DELETE /closed permanently removes only closed enquiries and audits the count", async () => {
+    const closedIds = [newId(), newId()];
+    await prisma.enquiry.createMany({
+      data: [
+        {
+          id: closedIds[0]!,
+          name: "Closed One",
+          phone: "4444444444",
+          message: "done",
+          status: "CLOSED",
+          ipHash: "d".repeat(64),
+          createdAt: new Date(Date.now() - 5000),
+        },
+        {
+          id: closedIds[1]!,
+          name: "Closed Two",
+          phone: "5555555555",
+          message: "done too",
+          status: "CLOSED",
+          ipHash: "e".repeat(64),
+          createdAt: new Date(Date.now() - 4000),
+        },
+        {
+          id: newId(),
+          name: "Still New",
+          phone: "6666666666",
+          message: "keep me",
+          status: "NEW",
+          ipHash: "f".repeat(64),
+          createdAt: new Date(Date.now() - 3000),
+        },
+      ],
+    });
+
+    const forbidden = await withCookie(
+      request(app).delete("/api/v1/admin/enquiries/closed"),
+      execCookie,
+      ORIGIN,
+    );
+    expect(forbidden.status).toBe(403);
+
+    const res = await withCookie(
+      request(app).delete("/api/v1/admin/enquiries/closed"),
+      adminCookie,
+      ORIGIN,
+    );
+    expect(res.status).toBe(200);
+    // ≥2: an earlier test in this suite also leaves one CLOSED enquiry behind.
+    expect(res.body.deleted).toBeGreaterThanOrEqual(2);
+
+    const remaining = await prisma.enquiry.findMany({ where: { id: { in: closedIds } } });
+    expect(remaining).toHaveLength(0);
+    const kept = await prisma.enquiry.findFirst({ where: { name: "Still New" } });
+    expect(kept).toBeTruthy();
+
+    const auditRow = await prisma.auditLog.findFirst({
+      where: { action: "enquiry.closed_cleared" },
+      orderBy: { createdAt: "desc" },
+    });
+    expect(auditRow).toBeTruthy();
+    expect(auditRow!.meta).toEqual({ deleted: res.body.deleted });
+
+    const again = await withCookie(
+      request(app).delete("/api/v1/admin/enquiries/closed"),
+      adminCookie,
+      ORIGIN,
+    );
+    expect(again.status).toBe(200);
+    expect(again.body).toEqual({ deleted: 0 });
+  });
 });
 
 describe("authenticated sales catalogue", () => {
