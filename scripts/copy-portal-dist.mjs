@@ -13,8 +13,11 @@
 // shared object"). staff-portal CI builds on GitHub runners and force-pushes
 // dist to the `portal-dist` branch; this script only downloads static files.
 //
-// Deploy note: pin PORTAL_DIST_REF to a commit SHA in production so the
-// downloaded portal bundle is immutable and auditable.
+// Deploy note: leave PORTAL_DIST_REF unset in production (default: the
+// `portal-dist` branch, republished by staff-portal CI on every push to
+// main). Pinning a SHA freezes the portal at that build across redeploys —
+// the root cause of the repeated stale-portal incidents (Dec 2026). Pin
+// only for an emergency rollback, and unpin immediately afterwards.
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -121,6 +124,11 @@ export async function fetchWithRetry(
 
 async function fetchPublishedDist() {
   const ref = process.env.PORTAL_DIST_REF || "portal-dist";
+  if (/^[0-9a-f]{7,40}$/i.test(ref)) {
+    console.warn(
+      `[portal] WARNING: PORTAL_DIST_REF is pinned to ${ref}. Redeploys will keep serving this exact portal build until the pin is removed from the environment.`,
+    );
+  }
   const archiveUrl = archiveUrlForRef(ref);
   const workDir = mkdtempSync(join(tmpdir(), "ea-portal-"));
   console.log(`[portal] sibling build not found; downloading ${archiveUrl} (ref: ${ref})`);
