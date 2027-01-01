@@ -23,7 +23,7 @@ import {
   serializeProductDetail,
 } from "../services/catalogue.js";
 import { notifyPaymentClaimRaised } from "../services/notifications.js";
-import { amountDue as computeAmountDue, computePaid, formatQty } from "../services/proformas.js";
+import { amountDue as computeAmountDue, computePaid } from "../services/proformas.js";
 import { sendPushToUsers } from "../services/push.js";
 import { getSettings } from "../services/settings.js";
 import { verifyTurnstileToken, type TurnstileVerifyFn } from "../services/turnstile.js";
@@ -618,7 +618,7 @@ export function createPublicRouter(
         items: proforma.items.map((item) => ({
           itemName: item.itemName,
           spec: item.spec,
-          qty: formatQty(item.qty),
+          qty: item.qty,
           unit: item.unit,
           rate: formatMoney(item.rate),
           taxPct: formatMoney(item.taxPct),

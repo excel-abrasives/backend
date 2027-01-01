@@ -90,7 +90,7 @@ function itemBody(overrides: Record<string, unknown> = {}): Record<string, unkno
     variantId: variant1Id,
     itemName: "Single Pass Honing Tool — Diamond-plated",
     spec: { size: "200x25x31.75", grade: "A24RBF" },
-    qty: "2.000",
+    qty: 2,
     unit: "PCS",
     rate: "6250.00",
     taxPct: "18.00",
@@ -397,7 +397,7 @@ describe("POST /api/v1/proformas — create DRAFT", () => {
       variantId: variant1Id,
       itemName: "Single Pass Honing Tool — Diamond-plated",
       spec: { size: "200x25x31.75", grade: "A24RBF" },
-      qty: "2.000",
+      qty: 2,
       unit: "PCS",
       rate: "6250.00",
       taxPct: "18.00",
@@ -428,11 +428,11 @@ describe("POST /api/v1/proformas — create DRAFT", () => {
   it("rounds per-line totals and tax half-up to 2 decimals", async () => {
     const res = await createDraft(exec1Cookie, {
       items: [
-        itemBody({ qty: "1.500", rate: "10.01", taxPct: "18.00", spec: {} }),
+        itemBody({ qty: 1, rate: "10.01", taxPct: "50.00", spec: {} }),
         itemBody({
           productId: product2Id,
           variantId: null,
-          qty: "2.000",
+          qty: 2,
           rate: "6250.00",
           taxPct: "18.00",
           itemName: "Second item",
@@ -440,15 +440,41 @@ describe("POST /api/v1/proformas — create DRAFT", () => {
       ],
     });
     expect(res.status).toBe(201);
+    expect(res.body.items[0].qty).toBe(1);
+    expect(res.body.items[1].qty).toBe(2);
     expect(res.body.items.map((i: { lineTotal: string }) => i.lineTotal)).toEqual([
-      "15.02",
+      "10.01",
       "12500.00",
     ]);
     expect(res.body.items[1].variantId).toBeNull();
-    expect(res.body.subtotal).toBe("12515.02");
-    expect(res.body.taxTotal).toBe("2252.70");
-    expect(res.body.total).toBe("14767.72");
+    // 10.01 × 50% = 5.005 → half-up 5.01
+    expect(res.body.subtotal).toBe("12510.01");
+    expect(res.body.taxTotal).toBe("2255.01");
+    expect(res.body.total).toBe("14765.02");
     expect(res.body.items.map((i: { sortIndex: number }) => i.sortIndex)).toEqual([0, 1]);
+  });
+
+  it("returns item qty as a JSON integer (qty 3) and rejects fractional qty", async () => {
+    const res = await createDraft(exec1Cookie, { items: [itemBody({ qty: 3 })] });
+    expect(res.status).toBe(201);
+    expect(typeof res.body.items[0].qty).toBe("number");
+    expect(res.body.items[0].qty).toBe(3);
+    expect(res.body.items[0].dispatchedQty).toBe(0);
+    expect(res.body.items[0].remainingQty).toBe(3);
+    expect(res.body.items[0].lineTotal).toBe("18750.00");
+
+    const detail = await withCookie(
+      request(app).get(`/api/v1/proformas/${res.body.id}`),
+      exec1Cookie,
+      ORIGIN,
+    );
+    expect(detail.status).toBe(200);
+    expect(detail.body.items[0].qty).toBe(3);
+
+    const fractional = await createDraft(exec1Cookie, { items: [itemBody({ qty: 1.5 })] });
+    expect(fractional.status).toBe(400);
+    expect(fractional.body.error.code).toBe("VALIDATION_ERROR");
+    expect(fractional.body.error.details["items.0.qty"]).toBeTruthy();
   });
 
   it("resolves defaults from the customer and validates rule/pct combinations", async () => {
@@ -479,7 +505,7 @@ describe("POST /api/v1/proformas — create DRAFT", () => {
       customerId: fullCustomerId,
       dispatchRule: undefined,
       requiredAdvancePct: undefined,
-      items: [itemBody({ qty: "1.000", rate: "1000.00", taxPct: "0.00" })],
+      items: [itemBody({ qty: 1, rate: "1000.00", taxPct: "0.00" })],
     });
     expect(full.status).toBe(201);
     expect(full.body.dispatchRule).toBe("FULL");
@@ -497,7 +523,7 @@ describe("POST /api/v1/proformas — create DRAFT", () => {
       customerId: creditCustomerId,
       dispatchRule: "ADVANCE",
       requiredAdvancePct: 33.5,
-      items: [itemBody({ qty: "1.000", rate: "1000.00", taxPct: "0.00" })],
+      items: [itemBody({ qty: 1, rate: "1000.00", taxPct: "0.00" })],
     });
     expect(override.status).toBe(201);
     expect(override.body.dispatchRule).toBe("ADVANCE");
@@ -585,7 +611,7 @@ describe("POST /api/v1/proformas — create DRAFT", () => {
 
     // Computed line/total overflow above DECIMAL(12,2) returns field details, not Invalid request.
     const lineOverflow = await createDraft(exec1Cookie, {
-      items: [itemBody({ qty: "999999999.999", rate: "9999999999.99", taxPct: "18.00" })],
+      items: [itemBody({ qty: 999999999, rate: "9999999999.99", taxPct: "18.00" })],
     });
     expect(lineOverflow.status).toBe(400);
     expect(lineOverflow.body.error.code).toBe("VALIDATION_ERROR");
@@ -595,8 +621,8 @@ describe("POST /api/v1/proformas — create DRAFT", () => {
 
     const totalOverflow = await createDraft(exec1Cookie, {
       items: [
-        itemBody({ qty: "1.000", rate: "6000000000.00", taxPct: "0.00" }),
-        itemBody({ qty: "1.000", rate: "6000000000.00", taxPct: "0.00" }),
+        itemBody({ qty: 1, rate: "6000000000.00", taxPct: "0.00" }),
+        itemBody({ qty: 1, rate: "6000000000.00", taxPct: "0.00" }),
       ],
     });
     expect(totalOverflow.status).toBe(400);
@@ -612,16 +638,30 @@ describe("POST /api/v1/proformas — create DRAFT", () => {
     expect(nullSpec.body.error.details["items.0.spec"]).toBeTruthy();
 
     const zeroQty = await createDraft(exec1Cookie, {
-      items: [itemBody({ qty: "0" })],
+      items: [itemBody({ qty: 0 })],
     });
     expect(zeroQty.status).toBe(400);
     expect(zeroQty.body.error.details["items.0.qty"]).toBeTruthy();
 
-    const qtyScale = await createDraft(exec1Cookie, {
-      items: [itemBody({ qty: "1.2345" })],
+    const negativeQty = await createDraft(exec1Cookie, {
+      items: [itemBody({ qty: -1 })],
     });
-    expect(qtyScale.status).toBe(400);
-    expect(qtyScale.body.error.details["items.0.qty"]).toBeTruthy();
+    expect(negativeQty.status).toBe(400);
+    expect(negativeQty.body.error.details["items.0.qty"]).toBeTruthy();
+
+    const fractionalQty = await createDraft(exec1Cookie, {
+      items: [itemBody({ qty: 1.5 })],
+    });
+    expect(fractionalQty.status).toBe(400);
+    expect(fractionalQty.body.error.code).toBe("VALIDATION_ERROR");
+    expect(fractionalQty.body.error.details["items.0.qty"]).toBeTruthy();
+
+    const stringQty = await createDraft(exec1Cookie, {
+      items: [itemBody({ qty: "2" })],
+    });
+    expect(stringQty.status).toBe(400);
+    expect(stringQty.body.error.code).toBe("VALIDATION_ERROR");
+    expect(stringQty.body.error.details["items.0.qty"]).toBeTruthy();
 
     const negativeRate = await createDraft(exec1Cookie, {
       items: [itemBody({ rate: "-1" })],
@@ -989,7 +1029,7 @@ describe("GET /api/v1/proformas/:id — detail, payments, shares, dispatch, scop
 
     // Issue a PI with total 1000.00 (ADVANCE 50% → required 500.00).
     const issued = await createIssued(exec1Cookie, {
-      items: [itemBody({ qty: "1.000", rate: "1000.00", taxPct: "0.00" })],
+      items: [itemBody({ qty: 1, rate: "1000.00", taxPct: "0.00" })],
     });
     const issuedId = issued.body.id as string;
 
@@ -1233,7 +1273,7 @@ describe("PATCH /api/v1/proformas/:id — draft updates", () => {
       notes: "hello",
       terms: "NET 30",
       requiredAdvancePct: 33.5,
-      items: [itemBody({ qty: "1.000", rate: "100.00", taxPct: "18.00" })],
+      items: [itemBody({ qty: 1, rate: "100.00", taxPct: "18.00" })],
     });
     expect(updated.status).toBe(200);
     expect(updated.body).toMatchObject({
@@ -1514,7 +1554,7 @@ describe("POST /api/v1/proformas/:id/revise + revisions list", () => {
       ORIGIN,
     ).send({
       reason: "Price correction",
-      items: [itemBody({ qty: "1.000", rate: "100.00", taxPct: "18.00" })],
+      items: [itemBody({ qty: 1, rate: "100.00", taxPct: "18.00" })],
       notes: "revised notes",
     });
     expect(revised.status).toBe(200);
@@ -1578,7 +1618,7 @@ describe("POST /api/v1/proformas/:id/revise + revisions list", () => {
       variantId: variant1Id,
       itemName: "Single Pass Honing Tool — Diamond-plated",
       spec: { size: "200x25x31.75", grade: "A24RBF" },
-      qty: "2.000",
+      qty: 2,
       unit: "PCS",
       rate: "6250.00",
       taxPct: "18.00",
@@ -1883,7 +1923,7 @@ describe("Ledger integration", () => {
       customerId,
       dispatchRule: undefined,
       requiredAdvancePct: undefined,
-      items: [itemBody({ qty: "1.000", rate: "1000.00", taxPct: "0.00" })],
+      items: [itemBody({ qty: 1, rate: "1000.00", taxPct: "0.00" })],
     });
     expect(issued.status).toBe(200);
 

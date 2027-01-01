@@ -699,7 +699,7 @@ describe("admin products", () => {
         variantId,
         itemName: "Referenced Product — Ref Variant",
         spec: json({}),
-        qty: "1.000",
+        qty: 1,
         unit: "PCS",
         rate: "100.00",
         taxPct: "18.00",

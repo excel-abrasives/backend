@@ -72,7 +72,7 @@ function proformaBody(customerId: string) {
         productId,
         itemName: "Sales Work Item",
         spec: {},
-        qty: "1.000",
+        qty: 1,
         unit: "PCS",
         rate: "100.00",
         taxPct: "0.00",

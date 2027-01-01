@@ -485,7 +485,7 @@ model ProformaItem {
   variantId  String?  @map("variant_id") @db.Char(26)
   itemName   String   @map("item_name") @db.VarChar(200)
   spec       Json     @db.Json
-  qty        Decimal  @db.Decimal(12, 3)
+  qty        Int
   unit       String   @db.VarChar(12)
   rate       Decimal  @db.Decimal(12, 2)
   taxPct     Decimal  @map("tax_pct") @db.Decimal(5, 2)
@@ -564,7 +564,7 @@ model DispatchItem {
   id             String  @id @db.Char(26)
   dispatchId     String  @map("dispatch_id") @db.Char(26)
   proformaItemId String  @map("proforma_item_id") @db.Char(26)
-  qty            Decimal @db.Decimal(12, 3)
+  qty            Int
 
   dispatch     DispatchEntry @relation(fields: [dispatchId], references: [id], onDelete: Cascade)
   proformaItem ProformaItem  @relation(fields: [proformaItemId], references: [id], onDelete: Restrict)

@@ -577,7 +577,7 @@ describe("POST /api/v1/cron/cleanup", () => {
         variantId: null,
         itemName: "Line item",
         spec: {},
-        qty: new Prisma.Decimal("1"),
+        qty: 1,
         unit: "PCS",
         rate: new Prisma.Decimal("100"),
         taxPct: new Prisma.Decimal("0"),

@@ -16,7 +16,6 @@ import type { AuthContext } from "../types.js";
 import { parseOrThrow } from "../middleware/validate.js";
 import { audit, auditActor } from "../services/audit.js";
 import { buildCsv, isExportResource, type ExportResource } from "../services/exports.js";
-import { formatQty } from "../services/proformas.js";
 
 const querySchema = z
   .object({
@@ -254,7 +253,7 @@ async function buildRows(
         return r.items.map((item) => [
           ...base,
           item.proformaItem.itemName,
-          formatQty(item.qty),
+          item.qty,
           item.proformaItem.unit,
         ]);
       });

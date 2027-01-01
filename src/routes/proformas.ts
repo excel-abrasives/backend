@@ -15,7 +15,7 @@ import {
 import { DAY_MS, parseDateOnly } from "../lib/dates.js";
 import { businessRule, conflict, forbidden, notFound, validationError } from "../lib/errors.js";
 import { param } from "../lib/http.js";
-import { formatMoney, validateDecimalInput } from "../lib/money.js";
+import { formatMoney } from "../lib/money.js";
 import { newId } from "../lib/ulid.js";
 import {
   decimalField,
@@ -44,7 +44,6 @@ import {
   computeDispatchState,
   computePaid,
   computeTotals,
-  formatQty,
   itemsDiffer,
   proformaDetailInclude,
   proformaListInclude,
@@ -75,7 +74,7 @@ const proformaItemSchema = z
     variantId: z.string().trim().min(1).nullable().optional(),
     itemName: z.string().trim().min(1).max(200),
     spec: specSchema,
-    qty: decimalField({ min: "0.001", max: "999999999.999", scale: 3 }),
+    qty: z.number().int().min(1).max(999999999),
     unit: z.string().trim().min(1).max(12),
     rate: decimalField({ min: "0", max: "9999999999.99", scale: 2 }),
     taxPct: decimalField({ min: "0", max: "100", scale: 2 }),
@@ -131,10 +130,13 @@ const shareSchema = z
   })
   .strict();
 
+const MIN_QTY = 1;
+const MAX_QTY = 999999999;
+
 const rawDispatchItemSchema = z
   .object({
     proformaItemId: z.string().trim().min(1),
-    qty: z.union([z.string(), z.number()]),
+    qty: z.unknown(),
   })
   .strict();
 
@@ -807,21 +809,28 @@ export function createProformasRouter(): Router {
               item.id,
               {
                 item,
-                remaining: new Prisma.Decimal(item.qty).minus(
-                  dispatchedByItem.get(item.id) ?? new Prisma.Decimal(0),
-                ),
+                remaining: item.qty - (dispatchedByItem.get(item.id) ?? 0),
               },
             ]),
           );
           const seenIds = new Set<string>();
-          const dispatchItems: Array<{ proformaItemId: string; qty: Prisma.Decimal }> = [];
+          const dispatchItems: Array<{ proformaItemId: string; qty: number }> = [];
           for (const entry of body.items) {
-            const decimalResult = validateDecimalInput(entry.qty, {
-              scale: 3,
-              max: "999999999.999",
-            });
-            if (!decimalResult.ok) {
-              throw validationError("Validation failed", { items: decimalResult.message });
+            const qty: unknown = entry.qty;
+            if (typeof qty !== "number" || !Number.isInteger(qty)) {
+              throw validationError("Validation failed", {
+                items: "Quantity must be a whole number",
+              });
+            }
+            if (qty < MIN_QTY) {
+              throw validationError("Validation failed", {
+                items: "Quantity must be greater than 0",
+              });
+            }
+            if (qty > MAX_QTY) {
+              throw validationError("Validation failed", {
+                items: `Quantity must be at most ${MAX_QTY}`,
+              });
             }
             if (seenIds.has(entry.proformaItemId)) {
               throw validationError("Validation failed", {
@@ -835,19 +844,14 @@ export function createProformasRouter(): Router {
                 items: "Item does not belong to this proforma",
               });
             }
-            if (decimalResult.value.lte(0)) {
-              throw validationError("Validation failed", {
-                items: "Quantity must be greater than 0",
-              });
-            }
-            if (decimalResult.value.gt(line.remaining)) {
+            if (qty > line.remaining) {
               throw validationError("Validation failed", {
                 items: `Quantity exceeds remaining for ${line.item.itemName}`,
               });
             }
             dispatchItems.push({
               proformaItemId: entry.proformaItemId,
-              qty: decimalResult.value,
+              qty,
             });
           }
 
@@ -898,7 +902,7 @@ export function createProformasRouter(): Router {
                 transport: transportSnapshot,
                 items: dispatchItems.map((item) => ({
                   proformaItemId: item.proformaItemId,
-                  qty: formatQty(item.qty),
+                  qty: item.qty,
                 })),
               },
             },

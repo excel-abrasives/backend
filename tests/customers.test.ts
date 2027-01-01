@@ -1438,7 +1438,7 @@ describe("D-50 customer ownership binding", () => {
           productId: "01JUNKNOWNPRODUCT000000000",
           itemName: "Thing",
           spec: {},
-          qty: "1.000",
+          qty: 1,
           unit: "PCS",
           rate: "100.00",
           taxPct: "18.00",

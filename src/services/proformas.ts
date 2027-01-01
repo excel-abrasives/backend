@@ -94,7 +94,7 @@ export interface DispatchItemResponse {
   proformaItemId: string;
   itemName: string;
   unit: string;
-  qty: string;
+  qty: number;
 }
 
 export interface DispatchEntryResponse {
@@ -115,14 +115,14 @@ export interface ProformaItemResponse {
   variantId: string | null;
   itemName: string;
   spec: unknown;
-  qty: string;
+  qty: number;
   unit: string;
   rate: string;
   taxPct: string;
   lineTotal: string;
   sortIndex: number;
-  dispatchedQty: string;
-  remainingQty: string;
+  dispatchedQty: number;
+  remainingQty: number;
 }
 
 export interface ProformaPaymentResponse {
@@ -217,10 +217,6 @@ export interface ProformaListItem {
   paid: PaidSummary;
 }
 
-export function formatQty(value: Prisma.Decimal | string | number): string {
-  return new Prisma.Decimal(value).toFixed(3);
-}
-
 /** 2-dp percentage with trailing zeros trimmed: "50.00" → "50", "33.50" → "33.5". */
 export function formatPercent(value: Prisma.Decimal | string | number): string {
   return formatMoney(value).replace(/\.?0+$/, "");
@@ -292,30 +288,29 @@ export function amountDue(
 
 export function computeDispatchedQuantities(
   dispatches: Array<{
-    items: Array<{ proformaItemId: string; qty: Prisma.Decimal | string | number }>;
+    items: Array<{ proformaItemId: string; qty: number }>;
   }>,
-): Map<string, Prisma.Decimal> {
-  const totals = new Map<string, Prisma.Decimal>();
+): Map<string, number> {
+  const totals = new Map<string, number>();
   for (const dispatch of dispatches) {
     for (const item of dispatch.items) {
-      const current = totals.get(item.proformaItemId) ?? ZERO;
-      totals.set(item.proformaItemId, current.plus(new Prisma.Decimal(item.qty)));
+      totals.set(item.proformaItemId, (totals.get(item.proformaItemId) ?? 0) + item.qty);
     }
   }
   return totals;
 }
 
 export function computeDispatchState(
-  items: Array<{ id: string; qty: Prisma.Decimal | string | number }>,
+  items: Array<{ id: string; qty: number }>,
   dispatches: Array<{
-    items: Array<{ proformaItemId: string; qty: Prisma.Decimal | string | number }>;
+    items: Array<{ proformaItemId: string; qty: number }>;
   }>,
 ): DispatchState {
   if (dispatches.length === 0) return "NONE";
   const dispatched = computeDispatchedQuantities(dispatches);
   for (const item of items) {
-    const remaining = new Prisma.Decimal(item.qty).minus(dispatched.get(item.id) ?? ZERO);
-    if (remaining.gt(0)) return "PARTIAL";
+    const remaining = item.qty - (dispatched.get(item.id) ?? 0);
+    if (remaining > 0) return "PARTIAL";
   }
   return "FULL";
 }
@@ -327,31 +322,31 @@ export function serializeProformaItem(
     variantId: string | null;
     itemName: string;
     spec: unknown;
-    qty: Prisma.Decimal;
+    qty: number;
     unit: string;
     rate: Prisma.Decimal;
     taxPct: Prisma.Decimal;
     lineTotal: Prisma.Decimal;
     sortIndex: number;
   },
-  dispatchedQty: Prisma.Decimal | string | number = ZERO,
+  dispatchedQty: number = 0,
 ): ProformaItemResponse {
-  const dispatched = new Prisma.Decimal(dispatchedQty);
-  const remaining = new Prisma.Decimal(item.qty).minus(dispatched);
+  const dispatched = Math.max(0, dispatchedQty);
+  const remaining = Math.max(0, item.qty - dispatched);
   return {
     id: item.id,
     productId: item.productId,
     variantId: item.variantId,
     itemName: item.itemName,
     spec: item.spec,
-    qty: formatQty(item.qty),
+    qty: item.qty,
     unit: item.unit,
     rate: formatMoney(item.rate),
     taxPct: formatMoney(item.taxPct),
     lineTotal: formatMoney(item.lineTotal),
     sortIndex: item.sortIndex,
-    dispatchedQty: formatQty(dispatched.gte(0) ? dispatched : ZERO),
-    remainingQty: formatQty(remaining.gte(0) ? remaining : ZERO),
+    dispatchedQty: dispatched,
+    remainingQty: remaining,
   };
 }
 
@@ -370,7 +365,7 @@ export function serializeProformaDetail(row: ProformaDetailRow): ProformaDetail 
       proformaItemId: item.proformaItemId,
       itemName: item.proformaItem.itemName,
       unit: item.proformaItem.unit,
-      qty: formatQty(item.qty),
+      qty: item.qty,
     })),
   }));
   const latest = row.dispatches[row.dispatches.length - 1];
@@ -407,7 +402,7 @@ export function serializeProformaDetail(row: ProformaDetailRow): ProformaDetail 
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     items: row.items.map((item) =>
-      serializeProformaItem(item, dispatchedByItem.get(item.id) ?? ZERO),
+      serializeProformaItem(item, dispatchedByItem.get(item.id) ?? 0),
     ),
     paid: computePaid(row, row.payments),
     dispatchState: computeDispatchState(row.items, row.dispatches),
@@ -486,7 +481,7 @@ export interface ResolvedItemInput {
   variantId: string | null;
   itemName: string;
   spec: Record<string, unknown>;
-  qty: Prisma.Decimal;
+  qty: number;
   unit: string;
   rate: Prisma.Decimal;
   taxPct: Prisma.Decimal;
@@ -558,7 +553,7 @@ export async function resolveItems(
   }
 
   const computed = inputs.map((item, index) => {
-    const lineTotal = roundHalfUp(item.qty.mul(item.rate), 2);
+    const lineTotal = roundHalfUp(new Prisma.Decimal(item.qty).mul(item.rate), 2);
     const taxAmount = roundHalfUp(lineTotal.mul(item.taxPct).div(100), 2);
     const overflow: Record<string, unknown> = {};
     checkMoneyLimit(overflow, `items.${index}.lineTotal`, lineTotal);
@@ -608,7 +603,7 @@ export interface ExistingItemRow {
   variantId: string | null;
   itemName: string;
   spec: unknown;
-  qty: Prisma.Decimal;
+  qty: number;
   unit: string;
   rate: Prisma.Decimal;
   taxPct: Prisma.Decimal;
@@ -626,7 +621,7 @@ export function itemsDiffer(existing: ExistingItemRow[], incoming: ComputedItem[
     if ((a.variantId ?? null) !== (b.variantId ?? null)) return true;
     if (a.itemName !== b.itemName) return true;
     if (canonicalJson(a.spec) !== canonicalJson(b.spec)) return true;
-    if (!new Prisma.Decimal(a.qty).equals(b.qty)) return true;
+    if (a.qty !== b.qty) return true;
     if (a.unit !== b.unit) return true;
     if (!new Prisma.Decimal(a.rate).equals(b.rate)) return true;
     if (!new Prisma.Decimal(a.taxPct).equals(b.taxPct)) return true;
@@ -657,7 +652,7 @@ export function buildRevisionSnapshot(row: ProformaDetailRow): Prisma.InputJsonV
       variantId: item.variantId,
       itemName: item.itemName,
       spec: item.spec,
-      qty: formatQty(item.qty),
+      qty: item.qty,
       unit: item.unit,
       rate: formatMoney(item.rate),
       taxPct: formatMoney(item.taxPct),
