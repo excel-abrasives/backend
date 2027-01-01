@@ -13,6 +13,7 @@ import { notFound } from "./lib/errors.js";
 import { resolveLimiters, type RateLimitMode } from "./middleware/rateLimit.js";
 import { createApiRouter } from "./routes/index.js";
 import { getFile } from "./services/storage.js";
+import type { sendEnquiryEmail } from "./services/email.js";
 import type { TurnstileVerifyFn } from "./services/turnstile.js";
 
 export interface CreateAppOptions {
@@ -22,6 +23,8 @@ export interface CreateAppOptions {
   rateLimits?: RateLimitMode;
   /** Test hook: overrides Cloudflare Turnstile verification for public enquiries. */
   turnstileVerify?: TurnstileVerifyFn;
+  /** Test hook: overrides the SMTP enquiry-alert sender. */
+  sendEnquiryEmail?: typeof sendEnquiryEmail;
 }
 
 export const REDACT_PATHS = [
@@ -157,7 +160,13 @@ export function createApp(options: CreateAppOptions = {}): Express {
 
   // CSRF applies to cookie-session portal mutations; public/cron/Bearer paths are exempt inside.
   app.use("/api/v1", csrf);
-  app.use("/api/v1", createApiRouter(limiters, { turnstileVerify: options.turnstileVerify }));
+  app.use(
+    "/api/v1",
+    createApiRouter(limiters, {
+      turnstileVerify: options.turnstileVerify,
+      sendEnquiryEmail: options.sendEnquiryEmail,
+    }),
+  );
 
   // Public product images only (keys under products/, validated by regex).
   const MEDIA_KEY_RE = /^products\/[a-z0-9-]+\.(jpg|jpeg|png|webp)$/;

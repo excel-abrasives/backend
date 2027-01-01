@@ -60,11 +60,13 @@ describe("settings", () => {
       "analytics",
       "company",
       "contact",
+      "enquiryRecipients",
       "payment",
       "piNumbering",
       "socials",
       "taxDefaults",
     ]);
+    expect(res.body.enquiryRecipients).toEqual([]);
     expect(res.body.company).toEqual({
       name: "",
       legalName: "",

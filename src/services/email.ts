@@ -1,3 +1,4 @@
+import nodemailer from "nodemailer";
 import pino from "pino";
 import { config } from "../config.js";
 
@@ -226,5 +227,133 @@ export async function sendDigestEmail(
     return { sent: false, skipped: false };
   }
   log.info({ recipientCount: input.recipients.length }, "digest email sent");
+  return { sent: true, skipped: false };
+}
+
+export interface EnquiryEmailInput {
+  id: string;
+  name: string;
+  company: string | null;
+  phone: string;
+  email: string | null;
+  product: { name: string; slug: string } | null;
+  message: string;
+  sourcePage: string | null;
+  createdAt: Date;
+}
+
+export interface SmtpTransportOptions {
+  host: string;
+  port: number;
+  secure: boolean;
+  requireTLS: boolean;
+  auth: { user: string; pass: string };
+  connectionTimeout: number;
+}
+
+export interface SmtpTransporter {
+  sendMail(mail: {
+    from: string;
+    to: string[];
+    replyTo?: string;
+    subject: string;
+    text: string;
+  }): Promise<unknown>;
+}
+
+export interface EnquiryEmailDeps {
+  log?: EmailLogger;
+  /** Alert recipients (settings.enquiryRecipients). Empty/missing skips the alert. */
+  recipients?: string[];
+  from?: string;
+  smtpHost?: string;
+  smtpPort?: number;
+  smtpSecure?: boolean;
+  smtpUser?: string;
+  smtpPass?: string;
+  createTransporter?: (options: SmtpTransportOptions) => SmtpTransporter;
+}
+
+export interface EnquiryEmailResult {
+  sent: boolean;
+  skipped: boolean;
+}
+
+function buildEnquiryEmailText(input: EnquiryEmailInput): string {
+  const lines = [
+    "New enquiry from the Excel Abrasives website",
+    "",
+    `Enquiry ID: ${input.id}`,
+    `Name: ${input.name}`,
+    `Company: ${input.company ?? "-"}`,
+    `Phone: ${input.phone}`,
+    `Email: ${input.email ?? "-"}`,
+    `Product: ${input.product ? `${input.product.name} (${input.product.slug})` : "-"}`,
+    `Source page: ${input.sourcePage ?? "-"}`,
+    `Created at (UTC): ${input.createdAt.toISOString()}`,
+    "",
+    "Message:",
+    input.message,
+  ];
+  return lines.join("\n");
+}
+
+/**
+ * Best-effort new-enquiry alert via SMTP (Nodemailer; any mailbox SMTP server).
+ * Never throws: missing recipients/config logs a skip, send failures are logged and swallowed —
+ * the enquiry itself is already stored and must never fail because of this alert.
+ */
+export async function sendEnquiryEmail(
+  input: EnquiryEmailInput,
+  deps: EnquiryEmailDeps = {},
+): Promise<EnquiryEmailResult> {
+  const log = deps.log ?? defaultLog;
+  const recipients = (deps.recipients ?? []).filter((v) => v.trim() !== "");
+  if (recipients.length === 0) {
+    log.info({ enquiryId: input.id }, "enquiry email skipped: no recipients");
+    return { sent: false, skipped: true };
+  }
+
+  const host = (deps.smtpHost ?? config.SMTP_HOST ?? "").trim();
+  const user = (deps.smtpUser ?? config.SMTP_USER ?? "").trim();
+  const pass = deps.smtpPass ?? config.SMTP_PASS ?? "";
+  const from = (deps.from ?? config.MAIL_FROM ?? config.SMTP_USER ?? "").trim();
+  if (!host || !user || !pass || !from) {
+    log.info({ enquiryId: input.id }, "enquiry email skipped: SMTP not configured");
+    return { sent: false, skipped: true };
+  }
+
+  const port = deps.smtpPort ?? config.SMTP_PORT;
+  const secure = deps.smtpSecure ?? config.SMTP_SECURE;
+  const createTransporter =
+    deps.createTransporter ??
+    ((options: SmtpTransportOptions) =>
+      nodemailer.createTransport(options) as unknown as SmtpTransporter);
+
+  const subject = `New enquiry: ${sanitizeSubjectText(input.name)}${
+    input.company ? ` (${sanitizeSubjectText(input.company)})` : ""
+  }`.slice(0, 200);
+
+  try {
+    const transporter = createTransporter({
+      host,
+      port,
+      secure,
+      requireTLS: !secure,
+      auth: { user, pass },
+      connectionTimeout: 10_000,
+    });
+    await transporter.sendMail({
+      from,
+      to: recipients,
+      ...(input.email ? { replyTo: input.email } : {}),
+      subject,
+      text: buildEnquiryEmailText(input),
+    });
+  } catch (err) {
+    log.error({ err, enquiryId: input.id }, "enquiry email failed");
+    return { sent: false, skipped: false };
+  }
+  log.info({ enquiryId: input.id, recipientCount: recipients.length }, "enquiry email sent");
   return { sent: true, skipped: false };
 }

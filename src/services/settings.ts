@@ -6,6 +6,7 @@ export const KNOWN_SETTING_KEYS = [
   "contact",
   "socials",
   "analytics",
+  "enquiryRecipients",
   "payment",
   "piNumbering",
   "taxDefaults",
@@ -42,6 +43,7 @@ export const DEFAULT_SETTINGS = {
   },
   socials: {} as Record<string, string>,
   analytics: {} as Record<string, unknown>,
+  enquiryRecipients: [] as string[],
   payment: {
     upiVpa: "",
     payeeName: "",
@@ -62,6 +64,7 @@ export interface SettingsObject {
   contact: typeof DEFAULT_SETTINGS.contact;
   socials: Record<string, string>;
   analytics: Record<string, unknown>;
+  enquiryRecipients: string[];
   payment: typeof DEFAULT_SETTINGS.payment & { upiNoteTemplate?: string };
   piNumbering: typeof DEFAULT_SETTINGS.piNumbering;
   taxDefaults: typeof DEFAULT_SETTINGS.taxDefaults;
@@ -87,6 +90,13 @@ function mergeKey(key: KnownSettingKey, value: unknown): unknown {
   }
   if (key === "analytics") {
     return isPlainObject(value) ? value : {};
+  }
+  if (key === "enquiryRecipients") {
+    if (!Array.isArray(value)) return [];
+    return value.filter(
+      (v): v is string =>
+        typeof v === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim()),
+    ).map((v) => v.trim());
   }
   return DEFAULT_SETTINGS[key];
 }

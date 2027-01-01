@@ -82,6 +82,11 @@ const envSchema = z.object({
   CRON_SECRET: z.string().optional(),
   RESEND_API_KEY: z.string().optional(),
   MAIL_FROM: z.string().optional(),
+  SMTP_HOST: z.string().optional(),
+  SMTP_PORT: z.string().optional(),
+  SMTP_SECURE: z.string().optional(),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASS: z.string().optional(),
   FIREBASE_PROJECT_ID: z.string().optional(),
   FIREBASE_CLIENT_EMAIL: z.string().optional(),
   FIREBASE_PRIVATE_KEY: z.string().optional(),
@@ -110,6 +115,11 @@ export interface ParsedConfig {
   CRON_SECRET?: string;
   RESEND_API_KEY?: string;
   MAIL_FROM?: string;
+  SMTP_HOST?: string;
+  SMTP_PORT: number;
+  SMTP_SECURE: boolean;
+  SMTP_USER?: string;
+  SMTP_PASS?: string;
   FIREBASE_PROJECT_ID?: string;
   FIREBASE_CLIENT_EMAIL?: string;
   FIREBASE_PRIVATE_KEY?: string;
@@ -206,6 +216,25 @@ export function parseConfig(raw: RawEnv): ParsedConfig {
     ? env.ANDROID_APK_PATH.trim()
     : undefined;
 
+  const smtpHost = env.SMTP_HOST?.trim() ? env.SMTP_HOST.trim() : undefined;
+  const smtpUser = env.SMTP_USER?.trim() ? env.SMTP_USER.trim() : undefined;
+  const smtpPass = env.SMTP_PASS?.trim() ? env.SMTP_PASS.trim() : undefined;
+  let SMTP_PORT = 587;
+  if (env.SMTP_PORT !== undefined && env.SMTP_PORT.trim() !== "") {
+    const n = Number(env.SMTP_PORT.trim());
+    if (!Number.isInteger(n) || n < 1 || n > 65535) {
+      throw new Error("Invalid environment configuration: SMTP_PORT must be a port number (1-65535)");
+    }
+    SMTP_PORT = n;
+  }
+  const smtpSecureRaw = env.SMTP_SECURE?.trim().toLowerCase();
+  const SMTP_SECURE =
+    smtpSecureRaw === "true" || smtpSecureRaw === "1"
+      ? true
+      : smtpSecureRaw === "false" || smtpSecureRaw === "0"
+        ? false
+        : SMTP_PORT === 465;
+
   const trustProxy = parseTrustProxy(env.TRUST_PROXY);
   if (isProduction && trustProxy === true) {
     throw new Error(
@@ -216,6 +245,11 @@ export function parseConfig(raw: RawEnv): ParsedConfig {
   return {
     ...env,
     ANDROID_APK_PATH: androidApkPath,
+    SMTP_HOST: smtpHost,
+    SMTP_PORT,
+    SMTP_SECURE,
+    SMTP_USER: smtpUser,
+    SMTP_PASS: smtpPass,
     REVALIDATE_SECRET: revalidateSecret,
     TURNSTILE_SECRET_KEY: turnstileKey,
     APP_ORIGIN,

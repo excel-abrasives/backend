@@ -22,6 +22,7 @@ import {
   serializeProductCard,
   serializeProductDetail,
 } from "../services/catalogue.js";
+import { sendEnquiryEmail } from "../services/email.js";
 import { notifyPaymentClaimRaised } from "../services/notifications.js";
 import { amountDue as computeAmountDue, computePaid } from "../services/proformas.js";
 import { sendPushToUsers } from "../services/push.js";
@@ -34,6 +35,8 @@ export const PUBLIC_CACHE_CONTROL =
 
 export interface PublicRouterOptions {
   turnstileVerify?: TurnstileVerifyFn;
+  /** Test hook: overrides the SMTP enquiry-alert sender. */
+  sendEnquiryEmail?: typeof sendEnquiryEmail;
 }
 
 function asObject(value: unknown): Record<string, unknown> {
@@ -330,6 +333,7 @@ export function createPublicRouter(
   const publicPayLimiter = limiters?.publicPay ?? passThrough;
   const payClaimsLimiter = limiters?.payClaims ?? passThrough;
   const injectedVerify = options.turnstileVerify;
+  const injectedSendEnquiry = options.sendEnquiryEmail ?? sendEnquiryEmail;
   const configuredKey = (config.TURNSTILE_SECRET_KEY ?? "").trim();
 
   router.post(
@@ -364,14 +368,16 @@ export function createPublicRouter(
         }
 
         // 3. productId may reference any existing product (public or hidden).
+        let productRef: { name: string; slug: string } | null = null;
         if (productId !== null) {
           const found = await prisma.product.findUnique({
             where: { id: productId },
-            select: { id: true },
+            select: { id: true, name: true, slug: true },
           });
           if (!found) {
             throw validationError("Validation failed", { productId: "Unknown product" });
           }
+          productRef = { name: found.name, slug: found.slug };
         }
 
         // 4. Store enquiry with HMAC-hashed IP (never the raw IP).
@@ -399,7 +405,27 @@ export function createPublicRouter(
           select: { id: true, createdAt: true },
         });
 
-        // No email alert: enquiries are worked from the portal/dashboard only (D-63).
+        // Best-effort enquiry alert email via SMTP (settings.enquiryRecipients).
+        // Never fails the enquiry: the row is already stored; failures are logged inside.
+        try {
+          const settings = await getSettings();
+          await injectedSendEnquiry(
+            {
+              id: created.id,
+              name: body.name,
+              company,
+              phone: body.phone,
+              email,
+              product: productRef,
+              message: body.message,
+              sourcePage,
+              createdAt: created.createdAt,
+            },
+            { recipients: settings.enquiryRecipients },
+          );
+        } catch {
+          // Intentionally swallowed: alert delivery must not affect the stored enquiry.
+        }
         res.status(201).json({ id: created.id });
       } catch (err) {
         next(err);
