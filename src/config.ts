@@ -77,6 +77,7 @@ const envSchema = z.object({
   PUBLIC_SITE_URL: z.string().url().optional(),
   REVALIDATE_SECRET: z.string().optional(),
   STORAGE_DIR: z.string().default("./storage"),
+  ANDROID_APK_PATH: z.string().optional(),
   LOG_LEVEL: z.enum(LOG_LEVELS).default("info"),
   CRON_SECRET: z.string().optional(),
   RESEND_API_KEY: z.string().optional(),
@@ -104,6 +105,7 @@ export interface ParsedConfig {
   PUBLIC_SITE_URL?: string;
   REVALIDATE_SECRET?: string;
   STORAGE_DIR: string;
+  ANDROID_APK_PATH?: string;
   LOG_LEVEL: LogLevel;
   CRON_SECRET?: string;
   RESEND_API_KEY?: string;
@@ -200,6 +202,10 @@ export function parseConfig(raw: RawEnv): ParsedConfig {
     GLOBAL_RATE_LIMIT_PER_MIN = n;
   }
 
+  const androidApkPath = env.ANDROID_APK_PATH?.trim()
+    ? env.ANDROID_APK_PATH.trim()
+    : undefined;
+
   const trustProxy = parseTrustProxy(env.TRUST_PROXY);
   if (isProduction && trustProxy === true) {
     throw new Error(
@@ -209,6 +215,7 @@ export function parseConfig(raw: RawEnv): ParsedConfig {
 
   return {
     ...env,
+    ANDROID_APK_PATH: androidApkPath,
     REVALIDATE_SECRET: revalidateSecret,
     TURNSTILE_SECRET_KEY: turnstileKey,
     APP_ORIGIN,
