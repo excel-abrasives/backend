@@ -317,7 +317,14 @@ export async function sendEnquiryEmail(
   const host = (deps.smtpHost ?? config.SMTP_HOST ?? "").trim();
   const user = (deps.smtpUser ?? config.SMTP_USER ?? "").trim();
   const pass = deps.smtpPass ?? config.SMTP_PASS ?? "";
-  const from = (deps.from ?? config.MAIL_FROM ?? config.SMTP_USER ?? "").trim();
+  const mailFrom = (config.MAIL_FROM ?? "").trim();
+  // SMTP servers require From to match the authenticated mailbox; MAIL_FROM (the
+  // Resend identity) is only used when it already names that mailbox (display name kept).
+  const from =
+    (deps.from ?? "").trim() ||
+    (mailFrom && user && mailFrom.includes(user) ? mailFrom : "") ||
+    user ||
+    mailFrom;
   if (!host || !user || !pass || !from) {
     log.info({ enquiryId: input.id }, "enquiry email skipped: SMTP not configured");
     return { sent: false, skipped: true };
