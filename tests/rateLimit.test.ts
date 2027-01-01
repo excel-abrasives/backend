@@ -1,8 +1,9 @@
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import request from "supertest";
-import type { Express } from "express";
+import type { Express, Request } from "express";
 import { createApp } from "../src/app.js";
 import { prisma } from "../src/db.js";
+import { portalAccountKey } from "../src/middleware/rateLimit.js";
 import { hashPassword } from "../src/services/auth.js";
 import { newId } from "../src/lib/ulid.js";
 import { resetDb } from "./db.js";
@@ -53,7 +54,91 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
+describe("portalAccountKey", () => {
+  const keyFor = (body: unknown): string =>
+    portalAccountKey({ body } as Request);
+
+  it("hashes formatted phone variants to the same key", () => {
+    const keys = [
+      "9876543210",
+      "+91 98765-43210",
+      "09876543210",
+      "919876543210",
+      " +91 (98765) 43210 ",
+    ].map((identifier) => keyFor({ identifier }));
+    expect(new Set(keys).size).toBe(1);
+    expect(keys[0]).toMatch(/^phone:[0-9a-f]{64}$/);
+  });
+
+  it("gives different phones different keys", () => {
+    expect(keyFor({ identifier: "9876543210" })).not.toBe(
+      keyFor({ identifier: "9876543211" }),
+    );
+  });
+
+  it("hashes email variants differing only by case/spacing to the same key", () => {
+    const a = keyFor({ identifier: "  Admin@Test.Local  " });
+    const b = keyFor({ identifier: "admin@test.local" });
+    const legacy = keyFor({ email: "ADMIN@TEST.LOCAL" });
+    expect(a).toBe(b);
+    expect(a).toBe(legacy);
+    expect(a).toMatch(/^email:[0-9a-f]{64}$/);
+  });
+
+  it("keeps phone and email keys distinct", () => {
+    expect(keyFor({ identifier: "9876543210" })).not.toBe(
+      keyFor({ identifier: "9876543210@test.local" }),
+    );
+    expect(keyFor({ identifier: "9876543210" }).startsWith("phone:")).toBe(true);
+    expect(keyFor({ identifier: "a@b.test" }).startsWith("email:")).toBe(true);
+  });
+
+  it("returns a stable missing key for missing/blank/non-string bodies", () => {
+    const missing = keyFor(undefined);
+    expect(missing).toMatch(/^missing:[0-9a-f]{64}$/);
+    expect(keyFor(null)).toBe(missing);
+    expect(keyFor("not-an-object")).toBe(missing);
+    expect(keyFor({})).toBe(missing);
+    expect(keyFor({ identifier: "   " })).toBe(missing);
+    expect(keyFor({ identifier: 123 })).toBe(missing);
+    expect(keyFor({ email: "" })).toBe(missing);
+  });
+});
+
 describe("rate limiting (limiters enabled)", () => {
+  it("portal per-account limiter buckets formatted phone identifier variants and isolates other accounts", async () => {
+    const app = createApp({ rateLimits: "default" });
+    const variants = [
+      "+91 90000-00123",
+      "09000000123",
+      "919000000123",
+      "9000000123",
+      " +91 90000 00123 ",
+    ];
+    for (const identifier of variants) {
+      const res = await request(app)
+        .post("/api/v1/auth/login")
+        .set("X-Requested-With", "fetch")
+        .set("Origin", ORIGIN)
+        .send({ identifier, password: "wrong-password" });
+      expect(res.status).toBe(401);
+    }
+    const locked = await request(app)
+      .post("/api/v1/auth/login")
+      .set("X-Requested-With", "fetch")
+      .set("Origin", ORIGIN)
+      .send({ identifier: "9000000123", password: "wrong-password" });
+    expect(locked.status).toBe(429);
+    expect(locked.body.error.code).toBe("RATE_LIMITED");
+
+    const okB = await request(app)
+      .post("/api/v1/auth/login")
+      .set("X-Requested-With", "fetch")
+      .set("Origin", ORIGIN)
+      .send({ identifier: APP_B_EMAIL, password: PORTAL_B_PASSWORD });
+    expect(okB.status).toBe(200);
+  });
+
   it("portal per-account limiter: 5 failed attempts lock account A, account B still logs in, 429 has contract shape", async () => {
     // Account A (email A) with wrong password: 5 failures then 429 on the 6th.
     for (let i = 0; i < 5; i++) {

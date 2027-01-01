@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { config } from "../config.js";
+import { normalizePhoneForMatch } from "../lib/mobile.js";
 
 export interface LimitOptions {
   windowMs: number;
@@ -44,6 +45,29 @@ export function accountKey(kind: "email" | "phone"): (req: Request) => string {
     const normalized = typeof raw === "string" ? raw.trim().toLowerCase() : `missing-${kind}`;
     return `${kind}:${createHash("sha256").update(normalized).digest("hex")}`;
   };
+}
+
+/**
+ * Portal per-account failed-attempt key: reads `identifier` (or legacy `email`),
+ * hashes email case-insensitively or the normalised phone so phone formatting
+ * variants share one bucket.
+ */
+export function portalAccountKey(req: Request): string {
+  const body =
+    req.body !== null && typeof req.body === "object"
+      ? (req.body as Record<string, unknown>)
+      : {};
+  const raw = body.identifier ?? body.email;
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (trimmed === "") {
+    return `missing:${createHash("sha256").update("missing").digest("hex")}`;
+  }
+  if (trimmed.includes("@")) {
+    const normalized = trimmed.toLowerCase();
+    return `email:${createHash("sha256").update(normalized).digest("hex")}`;
+  }
+  const normalized = normalizePhoneForMatch(trimmed);
+  return `phone:${createHash("sha256").update(normalized).digest("hex")}`;
 }
 
 export interface RateLimitConfig {
@@ -119,7 +143,7 @@ export function buildLimiters(cfg: RateLimitConfig): AppLimiters {
       windowMs: 15 * 60_000,
       limit: cfg.accountFailedLimit,
       message: ACCOUNT_MSG,
-      keyGenerator: accountKey("email"),
+      keyGenerator: portalAccountKey,
       skipSuccessfulRequests: true,
     }),
     appAccount: createLimiter({

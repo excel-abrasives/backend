@@ -4,6 +4,7 @@ import type { Device, User } from "@prisma/client";
 import { config } from "../config.js";
 import { prisma } from "../db.js";
 import { unauthenticated, validationError } from "../lib/errors.js";
+import { normalizePhoneForMatch } from "../lib/mobile.js";
 import { effectivePermissions, type Permission } from "../lib/permissions.js";
 import { hashToken, randomToken } from "../lib/tokens.js";
 import { newId } from "../lib/ulid.js";
@@ -85,26 +86,52 @@ export interface PortalLoginResult {
 }
 
 export async function loginPortal(input: {
-  email: string;
+  identifier: string;
   password: string;
   ip: string | null;
   userAgent: string | null;
 }): Promise<PortalLoginResult> {
-  const email = input.email.trim().toLowerCase();
-  const user = await prisma.user.findUnique({ where: { email } });
+  const entered = input.identifier.trim();
+  const via: "email" | "phone" = entered.includes("@") ? "email" : "phone";
+  let actorName = entered;
+  let user: User | null = null;
+
+  if (via === "email") {
+    actorName = entered.toLowerCase();
+    user = await prisma.user.findUnique({ where: { email: actorName } });
+  } else {
+    const normalized = normalizePhoneForMatch(entered);
+    if (normalized !== "") {
+      const candidates = await prisma.user.findMany({
+        where: { phone: { not: null } },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        select: { id: true, phone: true },
+      });
+      const matching = candidates.filter(
+        (candidate) =>
+          candidate.phone !== null &&
+          normalizePhoneForMatch(candidate.phone) === normalized,
+      );
+      const exact = matching.filter((candidate) => candidate.phone!.trim() === entered);
+      const picked = (exact.length > 0 ? exact : matching)[0];
+      if (picked) {
+        user = await prisma.user.findUnique({ where: { id: picked.id } });
+      }
+    }
+  }
 
   const ok = await verifyPassword(input.password, user?.passwordHash);
   if (!user || !ok || !user.isActive) {
     await audit({
       actorId: null,
-      actorName: email,
+      actorName,
       action: "auth.login_failed",
       entityType: "user",
       entityId: user?.id ?? null,
-      meta: { method: "portal" },
+      meta: { method: "portal", via },
       ip: input.ip,
     });
-    throw unauthenticated("Invalid email or password");
+    throw unauthenticated("Invalid email or mobile or password");
   }
 
   const token = randomToken();
@@ -131,7 +158,7 @@ export async function loginPortal(input: {
     action: "auth.login",
     entityType: "user",
     entityId: user.id,
-    meta: { method: "portal" },
+    meta: { method: "portal", via },
     ip: input.ip,
   });
 

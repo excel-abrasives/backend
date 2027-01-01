@@ -32,12 +32,46 @@ const passwordField = z
   .min(1)
   .refine(passwordBytesOk, `password must be at most ${MAX_PASSWORD_BYTES} bytes (UTF-8)`);
 
+const emailStringSchema = z.string().email();
+
+const portalIdentifierSchema = z
+  .string()
+  .transform((value) => value.trim())
+  .superRefine((value, ctx) => {
+    if (value === "") {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Identifier is required" });
+      return;
+    }
+    if (value.includes("@")) {
+      if (value.length > 190 || !emailStringSchema.safeParse(value).success) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid email" });
+      }
+    } else if (value.length < 3 || value.length > 32) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Mobile must be 3-32 characters",
+      });
+    }
+  });
+
 const loginSchema = z
   .object({
-    email: z.string().trim().email(),
+    identifier: portalIdentifierSchema.optional(),
+    email: z.string().trim().email().optional(),
     password: passwordField,
   })
-  .strict();
+  .strict()
+  .superRefine((value, ctx) => {
+    const hasIdentifier = value.identifier !== undefined;
+    const hasEmail = value.email !== undefined;
+    if (hasIdentifier === hasEmail) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["identifier"],
+        message: "Provide exactly one of identifier or email",
+      });
+    }
+  });
 
 const deviceSchema = z
   .object({
@@ -130,7 +164,7 @@ export function createAuthRouter(limiters: AppLimiters | null): Router {
       try {
         const body = req.body as z.infer<typeof loginSchema>;
         const result = await loginPortal({
-          email: body.email,
+          identifier: body.identifier ?? body.email ?? "",
           password: body.password,
           ip: clientIp(req),
           userAgent: req.headers["user-agent"] ?? null,

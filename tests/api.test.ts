@@ -16,6 +16,12 @@ const EXEC_EMAIL = "exec@test.local";
 const EXEC_PHONE = "+919990000001";
 const EXEC_PASSWORD = "ExecTestPass123!";
 const EXEC_DEVICE = "device-test-1";
+const PLAIN_PHONE_EMAIL = "plain-phone@test.local";
+const PLAIN_PHONE = "9876543210";
+const PLAIN_PHONE_PASSWORD = "PlainPhonePass123!";
+const INACTIVE_PHONE_EMAIL = "inactive-phone@test.local";
+const INACTIVE_PHONE = "9888888888";
+const INACTIVE_PHONE_PASSWORD = "InactivePhonePass123!";
 
 let app: Express;
 let adminId: string;
@@ -59,6 +65,34 @@ beforeAll(async () => {
       permissions: ["dispatch.mark"],
       isActive: true,
       mustChangePassword: true,
+    },
+  });
+
+  await prisma.user.create({
+    data: {
+      id: newId(),
+      name: "Plain Phone Exec",
+      email: PLAIN_PHONE_EMAIL,
+      phone: PLAIN_PHONE,
+      passwordHash: await hashPassword(PLAIN_PHONE_PASSWORD),
+      role: "SALES_EXEC",
+      permissions: [],
+      isActive: true,
+      mustChangePassword: false,
+    },
+  });
+
+  await prisma.user.create({
+    data: {
+      id: newId(),
+      name: "Inactive Phone Exec",
+      email: INACTIVE_PHONE_EMAIL,
+      phone: INACTIVE_PHONE,
+      passwordHash: await hashPassword(INACTIVE_PHONE_PASSWORD),
+      role: "SALES_EXEC",
+      permissions: [],
+      isActive: false,
+      mustChangePassword: false,
     },
   });
 });
@@ -119,6 +153,90 @@ describe("portal auth", () => {
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe("VALIDATION_ERROR");
     expect(res.body.error.details).toBeTruthy();
+  });
+
+  it("login by identifier email, legacy email, and phone in plain/+91 formats", async () => {
+    const byIdentifierEmail = await request(app)
+      .post("/api/v1/auth/login")
+      .set("X-Requested-With", "fetch")
+      .set("Origin", ORIGIN)
+      .send({ identifier: `  ${ADMIN_EMAIL.toUpperCase()}  `, password: ADMIN_PASSWORD });
+    expect(byIdentifierEmail.status).toBe(200);
+    expect(byIdentifierEmail.body.user.email).toBe(ADMIN_EMAIL);
+    expect(extractCookie(byIdentifierEmail, "ea_session")).toBeTruthy();
+
+    const legacyEmail = await portalLogin();
+    expect(legacyEmail.status).toBe(200);
+    expect(extractCookie(legacyEmail, "ea_session")).toBeTruthy();
+
+    // Stored plain phone matches +91/dashed/0-prefixed input.
+    for (const phoneInput of ["9876543210", "+91 98765-43210", "09876543210", "919876543210"]) {
+      const res = await request(app)
+        .post("/api/v1/auth/login")
+        .set("X-Requested-With", "fetch")
+        .set("Origin", ORIGIN)
+        .send({ identifier: phoneInput, password: PLAIN_PHONE_PASSWORD });
+      expect(res.status).toBe(200);
+      expect(res.body.user.email).toBe(PLAIN_PHONE_EMAIL);
+      expect(extractCookie(res, "ea_session")).toBeTruthy();
+    }
+
+    // Stored +91-formatted phone matches plain input.
+    const plainAgainstFormatted = await request(app)
+      .post("/api/v1/auth/login")
+      .set("X-Requested-With", "fetch")
+      .set("Origin", ORIGIN)
+      .send({ identifier: "9990000001", password: EXEC_PASSWORD });
+    expect(plainAgainstFormatted.status).toBe(200);
+    expect(plainAgainstFormatted.body.user.id).toBe(execId);
+    expect(extractCookie(plainAgainstFormatted, "ea_session")).toBeTruthy();
+  });
+
+  it("phone login failures are generic 401: wrong password, unknown phone, inactive user", async () => {
+    const genericMessage = "Invalid email or mobile or password";
+    const cases = [
+      { identifier: "9876543210", password: "wrong-password" },
+      { identifier: "9000000000", password: PLAIN_PHONE_PASSWORD },
+      { identifier: INACTIVE_PHONE, password: INACTIVE_PHONE_PASSWORD },
+      { identifier: INACTIVE_PHONE, password: "wrong-password" },
+    ];
+    for (const body of cases) {
+      const res = await request(app)
+        .post("/api/v1/auth/login")
+        .set("X-Requested-With", "fetch")
+        .set("Origin", ORIGIN)
+        .send(body);
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe("UNAUTHENTICATED");
+      expect(res.body.error.message).toBe(genericMessage);
+      expect(extractCookie(res, "ea_session")).toBeUndefined();
+    }
+
+    const emailFailure = await request(app)
+      .post("/api/v1/auth/login")
+      .set("X-Requested-With", "fetch")
+      .set("Origin", ORIGIN)
+      .send({ identifier: ADMIN_EMAIL, password: "wrong-password" });
+    expect(emailFailure.status).toBe(401);
+    expect(emailFailure.body.error.message).toBe(genericMessage);
+  });
+
+  it("strictly requires exactly one of identifier or email", async () => {
+    for (const send of [
+      { password: ADMIN_PASSWORD },
+      { identifier: ADMIN_EMAIL, email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
+      { identifier: "x", password: ADMIN_PASSWORD },
+      { identifier: "not-an-email@", password: ADMIN_PASSWORD },
+      { identifier: "a".repeat(33), password: ADMIN_PASSWORD },
+    ]) {
+      const res = await request(app)
+        .post("/api/v1/auth/login")
+        .set("X-Requested-With", "fetch")
+        .set("Origin", ORIGIN)
+        .send(send);
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_ERROR");
+    }
   });
 
   it("CSRF: login without X-Requested-With / Origin is 403", async () => {
@@ -322,5 +440,11 @@ describe("audit log", () => {
     const emailFail = failures.find((r) => r.actorName === ADMIN_EMAIL);
     expect(emailFail).toBeTruthy();
     expect(emailFail!.actorId).toBeNull();
+    expect(emailFail!.meta).toMatchObject({ via: "email" });
+
+    const phoneFail = failures.find((r) => r.actorName === INACTIVE_PHONE);
+    expect(phoneFail).toBeTruthy();
+    expect(phoneFail!.actorId).toBeNull();
+    expect(phoneFail!.meta).toMatchObject({ via: "phone" });
   });
 });
