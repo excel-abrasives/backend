@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../db.js";
 import { conflict } from "../lib/errors.js";
-import { normalizeMobile } from "../lib/mobile.js";
+import { isValidMobile, normalizeMobile, normalizePhoneForMatch } from "../lib/mobile.js";
 import { newId } from "../lib/ulid.js";
 import type { ValidatedImportRow } from "../lib/customerImport.js";
 import { audit } from "./audit.js";
@@ -17,6 +17,9 @@ export interface CustomerImportPreviewRow {
   gstin: string | null;
   pan: string | null;
   billingAddress: string | null;
+  salesExecutiveContact: string | null;
+  salesExecutive: string | null;
+  salesExecutiveWarning: string | null;
   existingCustomerId?: string;
   errors: Record<string, string>;
 }
@@ -45,6 +48,80 @@ export interface CustomerImportActor {
 }
 
 const ERROR_FIELD_ORDER = ["name", "billingAddress", "mobile", "email", "gstin", "pan"];
+
+interface ExecCandidate {
+  id: string;
+  name: string;
+  phone: string;
+}
+
+interface ResolvedSalesExec {
+  contact: string | null;
+  matched: { id: string; name: string } | null;
+  warning: string | null;
+}
+
+async function loadExecCandidates(
+  client: Pick<Prisma.TransactionClient, "user">,
+): Promise<Map<string, ExecCandidate[]>> {
+  const users = await client.user.findMany({
+    where: { role: "SALES_EXEC", isActive: true, phone: { not: null } },
+    select: { id: true, name: true, phone: true },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+  const map = new Map<string, ExecCandidate[]>();
+  for (const user of users) {
+    if (user.phone === null) continue;
+    const normalized = normalizePhoneForMatch(user.phone);
+    if (normalized === "") continue;
+    const list = map.get(normalized) ?? [];
+    list.push({ id: user.id, name: user.name, phone: user.phone });
+    map.set(normalized, list);
+  }
+  return map;
+}
+
+function resolveSalesExec(
+  rawContact: string,
+  rawName: string,
+  candidates: Map<string, ExecCandidate[]>,
+): ResolvedSalesExec {
+  const trimmedContact = rawContact.trim();
+  const name = rawName.trim();
+  if (trimmedContact === "") {
+    return {
+      contact: null,
+      matched: null,
+      warning:
+        name !== ""
+          ? "Sales executive contact is missing; sales executive was not assigned"
+          : null,
+    };
+  }
+  const normalized = normalizePhoneForMatch(trimmedContact);
+  if (!isValidMobile(normalized)) {
+    return {
+      contact: normalized === "" ? null : normalized,
+      matched: null,
+      warning: "Sales executive contact is invalid; sales executive was not assigned",
+    };
+  }
+  const matches = candidates.get(normalized) ?? [];
+  if (matches.length === 0) {
+    return {
+      contact: normalized,
+      matched: null,
+      warning: "No active sales executive matches this contact; sales executive was not assigned",
+    };
+  }
+  const exact = matches.filter((candidate) => candidate.phone.trim() === trimmedContact);
+  const picked = (exact.length > 0 ? exact : matches)[0]!;
+  return {
+    contact: normalized,
+    matched: { id: picked.id, name: picked.name },
+    warning: null,
+  };
+}
 
 function messagesFor(errors: Record<string, string>): string[] {
   return ERROR_FIELD_ORDER.flatMap((field) => {
@@ -96,6 +173,7 @@ export async function previewCustomerImport(
     .filter((row) => Object.keys(row.errors).length === 0)
     .map((row) => row.values.mobile);
   const existing = await existingCustomerIdsByMobile(prisma, validMobiles);
+  const execCandidates = await loadExecCandidates(prisma);
 
   const previewRows: CustomerImportPreviewRow[] = rows.map((row) => {
     const hasErrors = Object.keys(row.errors).length > 0;
@@ -107,6 +185,11 @@ export async function previewCustomerImport(
       : existingCustomerId !== undefined
         ? "UPDATE"
         : "CREATE";
+    const resolved = resolveSalesExec(
+      row.values.salesExecutiveContact,
+      row.values.salesExecutiveName,
+      execCandidates,
+    );
     return {
       row: row.row,
       status,
@@ -116,6 +199,9 @@ export async function previewCustomerImport(
       gstin: row.values.gstin || null,
       pan: row.values.pan || null,
       billingAddress: row.values.billingAddress || null,
+      salesExecutiveContact: resolved.contact,
+      salesExecutive: resolved.matched?.name ?? null,
+      salesExecutiveWarning: resolved.warning,
       ...(status === "UPDATE" && existingCustomerId !== undefined
         ? { existingCustomerId }
         : {}),
@@ -135,7 +221,6 @@ export async function previewCustomerImport(
 export async function commitCustomerImport(
   rows: ValidatedImportRow[],
   options: {
-    ownerId: string | null;
     actor: CustomerImportActor;
     fileName: string;
   },
@@ -147,13 +232,21 @@ export async function commitCustomerImport(
     messages: messagesFor(row.errors),
   }));
 
+  const execCandidates = await loadExecCandidates(prisma);
+
   const counts = await prisma.$transaction(
     async (tx) => {
       let created = 0;
       let updated = 0;
+      let salesAssigned = 0;
 
       for (const row of validRows) {
         const mobile = normalizeMobile(row.values.mobile);
+        const resolvedExec = resolveSalesExec(
+          row.values.salesExecutiveContact,
+          row.values.salesExecutiveName,
+          execCandidates,
+        );
         const lockName = `ea-import:${mobile}`;
         const lockRows = await tx.$queryRaw<Array<{ acquired: unknown }>>`
           SELECT GET_LOCK(${lockName}, 10) AS acquired`;
@@ -172,6 +265,7 @@ export async function commitCustomerImport(
             if (row.values.gstin !== "") data.gstin = row.values.gstin;
             if (row.values.pan !== "") data.pan = row.values.pan;
             if (row.values.email !== "") data.email = row.values.email;
+            if (resolvedExec.matched !== null) data.ownerId = resolvedExec.matched.id;
             await tx.customer.update({ where: { id: existing.id }, data });
             updated += 1;
           } else {
@@ -185,12 +279,13 @@ export async function commitCustomerImport(
                 gstin: row.values.gstin || null,
                 pan: row.values.pan || null,
                 dispatchRule: "ADVANCE",
-                ownerId: options.ownerId,
+                ownerId: resolvedExec.matched?.id ?? null,
                 createdBy: options.actor.actorId,
               },
             });
             created += 1;
           }
+          if (resolvedExec.matched !== null) salesAssigned += 1;
         } finally {
           await tx.$queryRaw`SELECT RELEASE_LOCK(${lockName})`;
         }
@@ -207,6 +302,7 @@ export async function commitCustomerImport(
             updated,
             failed: errorRows.length,
             fileName: options.fileName,
+            salesAssigned,
           },
         },
         tx,

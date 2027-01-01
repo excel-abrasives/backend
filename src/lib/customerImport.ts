@@ -6,7 +6,16 @@ export { isValidMobile, normalizeMobile };
 export const MAX_IMPORT_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_IMPORT_ROWS = 2000;
 
-export const TEMPLATE_HEADERS = ["Name", "Address", "GSTIN", "PAN", "Email", "Contact"] as const;
+export const TEMPLATE_HEADERS = [
+  "Name",
+  "Address",
+  "GSTIN",
+  "PAN",
+  "Email",
+  "Contact",
+  "Sales Executive",
+  "Sales Executive Contact",
+] as const;
 
 export const IMPORT_FIELDS = [
   "name",
@@ -15,6 +24,8 @@ export const IMPORT_FIELDS = [
   "pan",
   "email",
   "mobile",
+  "salesExecutiveName",
+  "salesExecutiveContact",
 ] as const;
 
 export type ImportField = (typeof IMPORT_FIELDS)[number];
@@ -26,6 +37,27 @@ const HEADER_ALIASES: Record<ImportField, readonly string[]> = {
   pan: ["pan", "pan no", "pan number"],
   email: ["email", "e-mail", "mail"],
   mobile: ["contact", "mobile", "phone", "contact no", "mobile no", "contact number"],
+  salesExecutiveName: [
+    "sales executive",
+    "sales exec",
+    "sales person",
+    "sales personnel",
+    "assigned to",
+  ],
+  salesExecutiveContact: [
+    "sales executive contact",
+    "sales exec contact",
+    "sales executive mobile",
+    "sales executive phone",
+    "sales executive contact no",
+    "sales executive contact number",
+    "sales exec mobile",
+    "sales exec phone",
+    "sales person contact",
+    "sales person mobile",
+    "sales person phone",
+    "sales personnel contact",
+  ],
 };
 
 const ALIAS_TO_FIELD = new Map<string, ImportField>();
@@ -199,6 +231,8 @@ export interface ImportRowValues {
   email: string;
   gstin: string;
   pan: string;
+  salesExecutiveName: string;
+  salesExecutiveContact: string;
 }
 
 export interface ValidatedImportRow {
@@ -220,6 +254,8 @@ export function validateImportRow(
   const email = cells.email.trim();
   const gstin = cells.gstin.trim();
   const pan = cells.pan.trim();
+  const salesExecutiveName = cells.salesExecutiveName.trim();
+  const salesExecutiveContact = cells.salesExecutiveContact.trim();
 
   const errors: Record<string, string> = {};
   if (name === "") errors.name = "Name is required";
@@ -243,7 +279,16 @@ export function validateImportRow(
 
   return {
     row: rowNumber,
-    values: { name, billingAddress, mobile, email, gstin, pan },
+    values: {
+      name,
+      billingAddress,
+      mobile,
+      email,
+      gstin,
+      pan,
+      salesExecutiveName,
+      salesExecutiveContact,
+    },
     errors,
   };
 }

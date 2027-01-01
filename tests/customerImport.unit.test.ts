@@ -9,6 +9,7 @@ import {
   validateImportRows,
   type ImportField,
 } from "../src/lib/customerImport.js";
+import { normalizePhoneForMatch } from "../src/lib/mobile.js";
 
 describe("header matching", () => {
   it("normalises case, trims and collapses spaces", () => {
@@ -39,6 +40,67 @@ describe("header matching", () => {
   it("reports missing required columns", () => {
     const resolved = resolveHeaderColumns(["Name", "Email"]);
     expect(resolved.missing).toEqual(["Address", "Contact"]);
+  });
+
+  it("resolves old 6-column headers without the optional sales executive columns", () => {
+    const resolved = resolveHeaderColumns([
+      "Name",
+      "Address",
+      "GSTIN",
+      "PAN",
+      "Email",
+      "Contact",
+    ]);
+    expect(resolved.missing).toEqual([]);
+    expect(resolved.columns).toEqual({
+      name: 0,
+      billingAddress: 1,
+      gstin: 2,
+      pan: 3,
+      email: 4,
+      mobile: 5,
+    });
+  });
+
+  it("resolves the new sales executive header aliases", () => {
+    const resolved = resolveHeaderColumns([
+      "Name",
+      "Address",
+      "Contact",
+      "Sales Person",
+      "Assigned To",
+      "Sales Exec Contact",
+      "Sales Executive Mobile",
+      "SALES   PERSON  PHONE",
+    ]);
+    expect(resolved.missing).toEqual([]);
+    expect(resolved.columns).toMatchObject({
+      name: 0,
+      billingAddress: 1,
+      mobile: 2,
+      salesExecutiveName: 3,
+      salesExecutiveContact: 5,
+    });
+    // Aliases map deterministically by first occurrence per field.
+    const alt = resolveHeaderColumns([
+      "Name",
+      "Address",
+      "Contact",
+      "Sales Executive",
+      "Sales Executive Contact",
+    ]);
+    expect(alt.columns.salesExecutiveName).toBe(3);
+    expect(alt.columns.salesExecutiveContact).toBe(4);
+
+    const another = resolveHeaderColumns([
+      "Name",
+      "Address",
+      "Contact",
+      "Sales Exec",
+      "Sales Executive Phone",
+    ]);
+    expect(another.columns.salesExecutiveName).toBe(3);
+    expect(another.columns.salesExecutiveContact).toBe(4);
   });
 });
 
@@ -86,6 +148,15 @@ describe("mobile normalisation", () => {
   it("strips spaces, dashes, parentheses, dots and plus", () => {
     expect(normalizeMobile("+91 (98123)-456.70")).toBe("919812345670");
   });
+
+  it("normalises phones for matching across Indian prefixes and formatting", () => {
+    expect(normalizePhoneForMatch("+91 98765-43210")).toBe("9876543210");
+    expect(normalizePhoneForMatch("09876543210")).toBe("9876543210");
+    expect(normalizePhoneForMatch("919876543210")).toBe("9876543210");
+    expect(normalizePhoneForMatch("9876543210")).toBe("9876543210");
+    expect(normalizePhoneForMatch(" +91 (98765) 432.10 ")).toBe("9876543210");
+    expect(normalizePhoneForMatch("not-a-phone")).toBe("");
+  });
 });
 
 function rowCells(overrides: Partial<Record<ImportField, string>> = {}) {
@@ -96,6 +167,8 @@ function rowCells(overrides: Partial<Record<ImportField, string>> = {}) {
     pan: "ABCDE1234F",
     email: "sales@acme.test",
     mobile: "9812345670",
+    salesExecutiveName: "",
+    salesExecutiveContact: "",
     ...overrides,
   };
 }
@@ -155,5 +228,20 @@ describe("row validation", () => {
       row: 2,
       cells: rowCells({ name: "Acme", billingAddress: "Addr", gstin: "", pan: "", email: "" }),
     });
+  });
+
+  it("carries sales executive fields without treating unmatched contacts as row errors", () => {
+    const [row] = validateImportRows([
+      {
+        row: 2,
+        cells: rowCells({
+          salesExecutiveName: "  Ramesh (typo) ",
+          salesExecutiveContact: " +91 99999-00000 ",
+        }),
+      },
+    ]);
+    expect(row!.errors).toEqual({});
+    expect(row!.values.salesExecutiveName).toBe("Ramesh (typo)");
+    expect(row!.values.salesExecutiveContact).toBe("+91 99999-00000");
   });
 });

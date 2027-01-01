@@ -398,7 +398,7 @@ describe("D-53 sales.work", () => {
       managerCookie,
       ORIGIN,
     );
-    req = req.field("mode", "commit").field("ownerId", execId);
+    req = req.field("mode", "commit");
     const res = await req.attach("file", csv, {
       filename: "sw-manager-import.csv",
       contentType: "text/csv",
@@ -417,7 +417,7 @@ describe("D-53 sales.work", () => {
     expect(imported).toMatchObject({
       name: "Import By Manager",
       billingAddress: "Import Address",
-      ownerId: execId,
+      ownerId: null,
       createdBy: managerId,
     });
   });

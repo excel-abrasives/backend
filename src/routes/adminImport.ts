@@ -2,7 +2,6 @@ import path from "node:path";
 import { Router } from "express";
 import { z } from "zod";
 import ExcelJS from "exceljs";
-import { prisma } from "../db.js";
 import { AppError, validationError } from "../lib/errors.js";
 import {
   cellValueToText,
@@ -20,7 +19,6 @@ import type { AppLimiters } from "../middleware/rateLimit.js";
 import { passThrough, singleFileUpload } from "../middleware/upload.js";
 import { parseOrThrow } from "../middleware/validate.js";
 import { auditActor } from "../services/audit.js";
-import { assertAssignableExec } from "../services/customers.js";
 import { commitCustomerImport, previewCustomerImport } from "../services/customerImport.js";
 
 const singleFile = singleFileUpload({
@@ -31,10 +29,6 @@ const singleFile = singleFileUpload({
 const importBodySchema = z
   .object({
     mode: z.enum(["preview", "commit"]),
-    ownerId: z.preprocess(
-      (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
-      z.string().trim().min(1).optional(),
-    ),
   })
   .strict();
 
@@ -137,8 +131,6 @@ export function createAdminImportRouter(limiters: AppLimiters | null): Router {
     async (req, res, next) => {
       try {
         const body = parseOrThrow(importBodySchema, req.body ?? {});
-        const ownerId = body.ownerId ?? null;
-        await assertAssignableExec(prisma, ownerId);
 
         const file = req.file;
         if (!file || !file.buffer || file.buffer.length === 0) {
@@ -181,7 +173,6 @@ export function createAdminImportRouter(limiters: AppLimiters | null): Router {
 
         res.status(200).json(
           await commitCustomerImport(validated, {
-            ownerId,
             actor: auditActor(req),
             fileName,
           }),

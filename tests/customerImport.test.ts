@@ -27,6 +27,9 @@ let managerId: string;
 let ownerExecId: string;
 let existingOwnerExecId: string;
 let inactiveExecId: string;
+let phoneExecId: string;
+const PHONE_EXEC_NAME = "Actual Phone Exec";
+const FORMATTED_PHONE_EXEC_NAME = "Formatted Phone Exec";
 let adminCookie: string;
 let managerCookie: string;
 let execCookie: string;
@@ -96,6 +99,7 @@ beforeAll(async () => {
     password: MANAGER_PASSWORD,
     role: "MANAGER",
     permissions: ["data.import"],
+    phone: "9666666666",
   });
   await createUserId({
     email: EXEC_EMAIL,
@@ -117,6 +121,21 @@ beforeAll(async () => {
     password: "ImportInactivePass123!",
     role: "SALES_EXEC",
     isActive: false,
+    phone: "9777777777",
+  });
+  phoneExecId = await createUserId({
+    email: "import-phone-exec@test.local",
+    password: "ImportPhoneExecPass123!",
+    role: "SALES_EXEC",
+    name: PHONE_EXEC_NAME,
+    phone: "9876543210",
+  });
+  await createUserId({
+    email: "import-formatted-exec@test.local",
+    password: "ImportFormattedExecPass123!",
+    role: "SALES_EXEC",
+    name: FORMATTED_PHONE_EXEC_NAME,
+    phone: "+91 98111-22233",
   });
 
   adminCookie = await login(app, ADMIN_EMAIL, ADMIN_PASSWORD, ORIGIN);
@@ -178,13 +197,15 @@ describe("GET /admin/import/customers/template", () => {
       const sheet = workbook.worksheets[0]!;
       expect(sheet.rowCount).toBe(1);
       const row = sheet.getRow(1);
-      expect([1, 2, 3, 4, 5, 6].map((c) => row.getCell(c).text)).toEqual([
+      expect([1, 2, 3, 4, 5, 6, 7, 8].map((c) => row.getCell(c).text)).toEqual([
         "Name",
         "Address",
         "GSTIN",
         "PAN",
         "Email",
         "Contact",
+        "Sales Executive",
+        "Sales Executive Contact",
       ]);
     }
   });
@@ -217,6 +238,9 @@ describe("POST /admin/import/customers — xlsx preview and commit", () => {
         gstin: "GSTC1",
         pan: "PANC1",
         billingAddress: "Address One",
+        salesExecutiveContact: null,
+        salesExecutive: null,
+        salesExecutiveWarning: null,
         errors: {},
       },
       {
@@ -228,6 +252,9 @@ describe("POST /admin/import/customers — xlsx preview and commit", () => {
         gstin: null,
         pan: null,
         billingAddress: "Updated Address",
+        salesExecutiveContact: null,
+        salesExecutive: null,
+        salesExecutiveWarning: null,
         existingCustomerId,
         errors: {},
       },
@@ -240,6 +267,9 @@ describe("POST /admin/import/customers — xlsx preview and commit", () => {
         gstin: null,
         pan: null,
         billingAddress: "Address Missing Name",
+        salesExecutiveContact: null,
+        salesExecutive: null,
+        salesExecutiveWarning: null,
         errors: { name: "Name is required" },
       },
       {
@@ -251,6 +281,9 @@ describe("POST /admin/import/customers — xlsx preview and commit", () => {
         gstin: null,
         pan: null,
         billingAddress: null,
+        salesExecutiveContact: null,
+        salesExecutive: null,
+        salesExecutiveWarning: null,
         errors: { billingAddress: "Address is required" },
       },
       {
@@ -262,6 +295,9 @@ describe("POST /admin/import/customers — xlsx preview and commit", () => {
         gstin: null,
         pan: null,
         billingAddress: "Address Six",
+        salesExecutiveContact: null,
+        salesExecutive: null,
+        salesExecutiveWarning: null,
         errors: { mobile: "Contact is required" },
       },
       {
@@ -273,6 +309,9 @@ describe("POST /admin/import/customers — xlsx preview and commit", () => {
         gstin: null,
         pan: null,
         billingAddress: "Address Seven",
+        salesExecutiveContact: null,
+        salesExecutive: null,
+        salesExecutiveWarning: null,
         errors: { email: "Invalid email" },
       },
       {
@@ -284,6 +323,9 @@ describe("POST /admin/import/customers — xlsx preview and commit", () => {
         gstin: null,
         pan: null,
         billingAddress: "Address Eight",
+        salesExecutiveContact: null,
+        salesExecutive: null,
+        salesExecutiveWarning: null,
         errors: { mobile: "Duplicate mobile in file (row 2)" },
       },
       {
@@ -295,6 +337,9 @@ describe("POST /admin/import/customers — xlsx preview and commit", () => {
         gstin: null,
         pan: null,
         billingAddress: "Address Two",
+        salesExecutiveContact: null,
+        salesExecutive: null,
+        salesExecutiveWarning: null,
         errors: {},
       },
     ]);
@@ -309,10 +354,9 @@ describe("POST /admin/import/customers — xlsx preview and commit", () => {
     ).toBe(0);
   });
 
-  it("commits valid rows in one transaction, updates only non-empty cells, keeps update owner, sets create owner, and audits", async () => {
+  it("commits valid rows in one transaction, updates only non-empty cells, keeps update owner, creates unassigned without contact, and audits", async () => {
     const res = await importUpload(app, adminCookie, mixedBuffer, "mixed.xlsx", {
       mode: "commit",
-      ownerId: ownerExecId,
     });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
@@ -338,7 +382,7 @@ describe("POST /admin/import/customers — xlsx preview and commit", () => {
       gstin: "GSTC1",
       pan: "PANC1",
       email: "create1@example.test",
-      ownerId: ownerExecId,
+      ownerId: null,
       createdBy: adminId,
       dispatchRule: "ADVANCE",
       stateCode: null,
@@ -356,7 +400,7 @@ describe("POST /admin/import/customers — xlsx preview and commit", () => {
       gstin: null,
       pan: null,
       email: null,
-      ownerId: ownerExecId,
+      ownerId: null,
       createdBy: adminId,
     });
 
@@ -388,11 +432,11 @@ describe("POST /admin/import/customers — xlsx preview and commit", () => {
       actorRole: "ADMIN",
       entityType: "customer",
       entityId: null,
-      meta: { created: 2, updated: 1, failed: 5, fileName: "mixed.xlsx" },
+      meta: { created: 2, updated: 1, failed: 5, fileName: "mixed.xlsx", salesAssigned: 0 },
     });
   });
 
-  it("rejects bad mode and invalid ownerId with 400", async () => {
+  it("rejects bad mode and rejects ownerId as an unknown field with 400", async () => {
     const badMode = await importUpload(app, adminCookie, mixedBuffer, "mixed.xlsx", {
       mode: "apply",
     });
@@ -403,22 +447,22 @@ describe("POST /admin/import/customers — xlsx preview and commit", () => {
     expect(missingMode.status).toBe(400);
     expect(missingMode.body.error.code).toBe("VALIDATION_ERROR");
 
-    for (const ownerId of [adminId, inactiveExecId, "01JUNKNOWNEXEC000000000000"]) {
-      const res = await importUpload(app, adminCookie, mixedBuffer, "mixed.xlsx", {
-        mode: "preview",
-        ownerId,
-      });
-      expect(res.status).toBe(400);
-      expect(res.body.error.code).toBe("VALIDATION_ERROR");
-      expect(res.body.error.details.ownerId).toBe(
-        "Unknown or inactive sales executive",
-      );
+    for (const ownerId of [adminId, ownerExecId, inactiveExecId, "01JUNKNOWNEXEC000000000000"]) {
+      for (const mode of ["preview", "commit"]) {
+        const res = await importUpload(app, adminCookie, mixedBuffer, "mixed.xlsx", {
+          mode,
+          ownerId,
+        });
+        expect(res.status).toBe(400);
+        expect(res.body.error.code).toBe("VALIDATION_ERROR");
+        expect(res.body.error.details).toBeTruthy();
+      }
     }
   });
 });
 
 describe("CSV import, validation limits and empty commit", () => {
-  it("handles CSV with BOM, CRLF, quoted commas/newlines, aliases and no ownerId (unassigned)", async () => {
+  it("handles CSV with BOM, CRLF, quoted commas/newlines, aliases and commits unassigned (no contact)", async () => {
     const csv = Buffer.from(
       '\uFEFFCustomer   Name,Billing Address,GST No,PAN Number,E-mail,Contact Number\r\n' +
         '"BOM, ""Quoted"" Co","Line 1, Block\r\nLine 2",GSTC9,PANC9,bom@example.test,+91 (97000)-00001\r\n',
@@ -454,7 +498,7 @@ describe("CSV import, validation limits and empty commit", () => {
     expect(auditRow).toMatchObject({
       actorId: managerId,
       actorRole: "MANAGER",
-      meta: { created: 1, updated: 0, failed: 0, fileName: "bom.csv" },
+      meta: { created: 1, updated: 0, failed: 0, fileName: "bom.csv", salesAssigned: 0 },
     });
   });
 
@@ -541,6 +585,7 @@ describe("CSV import, validation limits and empty commit", () => {
       updated: 0,
       failed: 0,
       fileName: "header-only.csv",
+      salesAssigned: 0,
     });
   });
 
@@ -599,5 +644,172 @@ describe("CSV import, validation limits and empty commit", () => {
     const updated = [a.body.updated, b.body.updated].sort((x, y) => x - y);
     expect(updated).toEqual([0, 1]);
     expect(await prisma.customer.count({ where: { mobile: "919700005555" } })).toBe(1);
+  });
+});
+
+describe("sales executive assignment by contact", () => {
+  it("previews and matches a typo'd sheet name by phone, and matches formatted stored/input phones", async () => {
+    const csv = Buffer.from(
+      "Name,Address,GSTIN,PAN,Email,Contact,Sales Executive,Sales Executive Contact\n" +
+        "Typo Sheet Co,Typo Address,,,,9800010001,Some Typo Name,+91 98765-43210\n" +
+        "Formatted Phone Co,Formatted Address,,,,9800010002,Another Typo,09811122233\n",
+    );
+    const preview = await importUpload(app, adminCookie, csv, "exec-preview.csv", {
+      mode: "preview",
+    });
+    expect(preview.status).toBe(200);
+    expect(preview.body.rows).toHaveLength(2);
+    expect(preview.body.rows[0]).toMatchObject({
+      status: "CREATE",
+      name: "Typo Sheet Co",
+      mobile: "9800010001",
+      salesExecutiveContact: "9876543210",
+      salesExecutive: PHONE_EXEC_NAME,
+      salesExecutiveWarning: null,
+      errors: {},
+    });
+    expect(preview.body.rows[1]).toMatchObject({
+      status: "CREATE",
+      mobile: "9800010002",
+      salesExecutiveContact: "9811122233",
+      salesExecutive: FORMATTED_PHONE_EXEC_NAME,
+      salesExecutiveWarning: null,
+      errors: {},
+    });
+  });
+
+  it("warns on unmatched/invalid contact and still commits CREATE as unassigned", async () => {
+    const csv = Buffer.from(
+      "Name,Address,Contact,Sales Executive,Sales Executive Contact\n" +
+        "Unmatched Exec Co,Address A,9800010101,Someone,9000000001\n" +
+        "Invalid Exec Co,Address B,9800010102,Someone,not-a-phone\n",
+    );
+    const preview = await importUpload(app, adminCookie, csv, "exec-unmatched.csv", {
+      mode: "preview",
+    });
+    expect(preview.status).toBe(200);
+    expect(preview.body.errorCount).toBe(0);
+    expect(preview.body.createCount).toBe(2);
+    for (const row of preview.body.rows) {
+      expect(row.status).toBe("CREATE");
+      expect(row.errors).toEqual({});
+      expect(row.salesExecutive).toBeNull();
+      expect(typeof row.salesExecutiveWarning).toBe("string");
+    }
+    expect(preview.body.rows[0].salesExecutiveContact).toBe("9000000001");
+    expect(preview.body.rows[1].salesExecutiveContact).toBeNull();
+
+    const commit = await importUpload(app, adminCookie, csv, "exec-unmatched.csv", {
+      mode: "commit",
+    });
+    expect(commit.status).toBe(200);
+    expect(commit.body).toMatchObject({ created: 2, updated: 0, failed: 0, errors: [] });
+    for (const mobile of ["9800010101", "9800010102"]) {
+      const customer = await prisma.customer.findFirstOrThrow({ where: { mobile } });
+      expect(customer.ownerId).toBeNull();
+    }
+    const auditRow = await prisma.auditLog.findFirstOrThrow({
+      where: { action: "customer.imported" },
+      orderBy: { createdAt: "desc" },
+    });
+    expect(auditRow.meta).toMatchObject({ salesAssigned: 0 });
+  });
+
+  it("commits CREATE as unassigned when contact is blank; name alone warns but does not assign", async () => {
+    const csv = Buffer.from(
+      "Name,Address,Contact,Sales Executive,Sales Executive Contact\n" +
+        "Blank Contact Co,Address C,9800010201," + PHONE_EXEC_NAME + ",\n",
+    );
+    const preview = await importUpload(app, adminCookie, csv, "exec-blank.csv", {
+      mode: "preview",
+    });
+    expect(preview.status).toBe(200);
+    expect(preview.body.rows[0]).toMatchObject({
+      status: "CREATE",
+      salesExecutiveContact: null,
+      salesExecutive: null,
+      errors: {},
+    });
+    expect(preview.body.rows[0].salesExecutiveWarning).toBeTruthy();
+
+    const commit = await importUpload(app, adminCookie, csv, "exec-blank.csv", {
+      mode: "commit",
+    });
+    expect(commit.status).toBe(200);
+    const created = await prisma.customer.findFirstOrThrow({ where: { mobile: "9800010201" } });
+    expect(created.ownerId).toBeNull();
+  });
+
+  it("reassigns owner on matched UPDATE, keeps owner on unmatched UPDATE, and ignores inactive/non-SALES_EXEC phones", async () => {
+    const updateId = newId();
+    const keepId = newId();
+    await prisma.customer.create({
+      data: {
+        id: updateId,
+        name: "Reassign Me",
+        mobile: "9800010301",
+        billingAddress: "Old",
+        dispatchRule: "ADVANCE",
+        ownerId: existingOwnerExecId,
+        createdBy: adminId,
+      },
+    });
+    await prisma.customer.create({
+      data: {
+        id: keepId,
+        name: "Keep Owner",
+        mobile: "9800010302",
+        billingAddress: "Old",
+        dispatchRule: "ADVANCE",
+        ownerId: existingOwnerExecId,
+        createdBy: adminId,
+      },
+    });
+
+    const csv = Buffer.from(
+      "Name,Address,Contact,Sales Executive,Sales Executive Contact\n" +
+        'Reassigned Co,New A,9800010301,Typo,"98765 43210"\n' +
+        "Keep Owner Co,New B,9800010302,Typo,9777777777\n" +
+        "Inactive Exec Co,Address D,9800010303,Typo,9777777777\n" +
+        "Manager Phone Co,Address E,9800010304,Typo,9666666666\n",
+    );
+
+    const preview = await importUpload(app, adminCookie, csv, "exec-updates.csv", {
+      mode: "preview",
+    });
+    expect(preview.status).toBe(200);
+    expect(preview.body.updateCount).toBe(2);
+    expect(preview.body.createCount).toBe(2);
+    expect(preview.body.rows[0]).toMatchObject({
+      status: "UPDATE",
+      existingCustomerId: updateId,
+      salesExecutive: PHONE_EXEC_NAME,
+      salesExecutiveWarning: null,
+    });
+    for (const index of [1, 2, 3]) {
+      expect(preview.body.rows[index].salesExecutive).toBeNull();
+      expect(preview.body.rows[index].salesExecutiveWarning).toBeTruthy();
+    }
+
+    const commit = await importUpload(app, adminCookie, csv, "exec-updates.csv", {
+      mode: "commit",
+    });
+    expect(commit.status).toBe(200);
+    expect(commit.body).toMatchObject({ created: 2, updated: 2, failed: 0 });
+
+    const reassigned = await prisma.customer.findUniqueOrThrow({ where: { id: updateId } });
+    expect(reassigned.ownerId).toBe(phoneExecId);
+    const kept = await prisma.customer.findUniqueOrThrow({ where: { id: keepId } });
+    expect(kept.ownerId).toBe(existingOwnerExecId);
+    for (const mobile of ["9800010303", "9800010304"]) {
+      const created = await prisma.customer.findFirstOrThrow({ where: { mobile } });
+      expect(created.ownerId).toBeNull();
+    }
+
+    const auditRow = await prisma.auditLog.findFirstOrThrow({
+      where: { action: "customer.imported" },
+      orderBy: { createdAt: "desc" },
+    });
+    expect(auditRow.meta).toMatchObject({ salesAssigned: 1 });
   });
 });
